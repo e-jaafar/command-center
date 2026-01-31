@@ -1,0 +1,19 @@
+{
+  "apps": [{
+    "name": "command-center",
+    "script": "venv/bin/python",
+    "args": "app.py",
+    "cwd": "/home/Jaafar/Desktop/command-center",
+    "instances": 1,
+    "autorestart": true,
+    "watch": false,
+    "max_memory_restart": "150M",
+    "env": {
+      "FLASK_ENV": "production"
+    },
+    "log_date_format": "YYYY-MM-DD HH:mm:ss",
+    "merge_logs": true,
+    "max_size": "10M",
+    "retain": "3"
+  }]
+}

@@ -1,0 +1,846 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#0f172a">
+    <title>Command Center</title>
+    <link rel="manifest" href="/static/manifest.json">
+    <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
+    <link rel="stylesheet" href="/static/css/style.css">
+    <!-- Chart.js pour les graphiques -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+    <div class="app">
+        <!-- Header -->
+        <header class="header">
+            <div class="header-left">
+                <h1>Command Center</h1>
+                <span class="status-badge" id="connection-status">
+                    <span class="status-dot"></span>
+                    <span>Connecté</span>
+                </span>
+            </div>
+            <div class="header-right">
+                <button class="icon-btn" id="settings-btn" title="Paramètres">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <circle cx="12" cy="12" r="3"></circle>
+                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                    </svg>
+                </button>
+                <span class="last-update" id="last-update">--:--:--</span>
+            </div>
+        </header>
+
+        <!-- Navigation -->
+        <nav class="nav">
+            <button class="nav-btn active" data-section="system">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                    <line x1="8" y1="21" x2="16" y2="21"></line>
+                    <line x1="12" y1="17" x2="12" y2="21"></line>
+                </svg>
+                <span>Système</span>
+            </button>
+            <button class="nav-btn" data-section="history">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                </svg>
+                <span>Historique</span>
+            </button>
+            <button class="nav-btn" data-section="bots">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <path d="M8 14s1.5 2 4 2 4-2 4-2"></path>
+                    <line x1="9" y1="9" x2="9.01" y2="9"></line>
+                    <line x1="15" y1="9" x2="15.01" y2="9"></line>
+                </svg>
+                <span>Bots</span>
+            </button>
+            <button class="nav-btn" data-section="actions">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+                </svg>
+                <span>Actions</span>
+            </button>
+            <button class="nav-btn" data-section="network">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+                    <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+                    <line x1="6" y1="6" x2="6.01" y2="6"></line>
+                    <line x1="6" y1="18" x2="6.01" y2="18"></line>
+                </svg>
+                <span>Réseau</span>
+            </button>
+            <button class="nav-btn" data-section="qbit">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="7 10 12 15 17 10"></polyline>
+                    <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span>Torrents</span>
+            </button>
+            <button class="nav-btn" data-section="files">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                </svg>
+                <span>Fichiers</span>
+            </button>
+            <button class="nav-btn" data-section="logs">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                    <polyline points="14 2 14 8 20 8"></polyline>
+                    <line x1="16" y1="13" x2="8" y2="13"></line>
+                    <line x1="16" y1="17" x2="8" y2="17"></line>
+                </svg>
+                <span>Logs</span>
+            </button>
+            <button class="nav-btn" data-section="health">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+                </svg>
+                <span>Santé</span>
+            </button>
+        </nav>
+
+        <!-- Main Content -->
+        <main class="main">
+            <!-- Section Système -->
+            <section class="section active" id="section-system">
+                <!-- Alertes -->
+                <div class="alerts-container" id="alerts-container"></div>
+                
+                <!-- Stats principales -->
+                <div class="stats-grid">
+                    <div class="stat-card">
+                        <div class="stat-header">
+                            <span class="stat-label">CPU</span>
+                            <span class="stat-value" id="cpu-percent">--%</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="cpu-bar" style="width: 0%"></div>
+                        </div>
+                        <div class="stat-details">
+                            <span id="cpu-temp">--°C</span>
+                            <span id="cpu-freq">-- MHz</span>
+                        </div>
+                    </div>
+
+                    <div class="stat-card">
+                        <div class="stat-header">
+                            <span class="stat-label">Mémoire</span>
+                            <span class="stat-value" id="mem-percent">--%</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="mem-bar" style="width: 0%"></div>
+                        </div>
+                        <div class="stat-details">
+                            <span id="mem-used">-- / -- GB</span>
+                        </div>
+                    </div>
+
+                    <div class="stat-card">
+                        <div class="stat-header">
+                            <span class="stat-label">Swap</span>
+                            <span class="stat-value" id="swap-percent">--%</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill warning" id="swap-bar" style="width: 0%"></div>
+                        </div>
+                        <div class="stat-details">
+                            <span id="swap-used">-- / -- MB</span>
+                        </div>
+                    </div>
+
+                    <div class="stat-card">
+                        <div class="stat-header">
+                            <span class="stat-label">Disque SD</span>
+                            <span class="stat-value" id="disk-percent">--%</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="disk-bar" style="width: 0%"></div>
+                        </div>
+                        <div class="stat-details">
+                            <span id="disk-used">-- / -- GB</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Infos supplémentaires -->
+                <div class="info-cards">
+                    <div class="info-card">
+                        <div class="info-icon">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <circle cx="12" cy="12" r="10"></circle>
+                                <polyline points="12 6 12 12 16 14"></polyline>
+                            </svg>
+                        </div>
+                        <div class="info-content">
+                            <span class="info-label">Uptime</span>
+                            <span class="info-value" id="uptime">--</span>
+                        </div>
+                    </div>
+
+                    <div class="info-card">
+                        <div class="info-icon hdd">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                                <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+                                <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+                            </svg>
+                        </div>
+                        <div class="info-content">
+                            <span class="info-label">HDD Externe</span>
+                            <span class="info-value" id="hdd-used">-- / -- TB</span>
+                        </div>
+                    </div>
+
+                    <div class="info-card speedtest-card" id="speedtest-card">
+                        <div class="info-icon network">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
+                                <path d="M1.42 9a16 16 0 0 1 21.16 0"></path>
+                                <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+                                <circle cx="12" cy="20" r="1"></circle>
+                            </svg>
+                        </div>
+                        <div class="info-content">
+                            <span class="info-label">Internet</span>
+                            <span class="info-value" id="speedtest-result">Tap pour tester</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Throttling Status -->
+                <div class="throttle-card" id="throttle-card" style="display: none;">
+                    <div class="throttle-header">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                            <line x1="12" y1="9" x2="12" y2="13"></line>
+                            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                        </svg>
+                        <span>Status Alimentation</span>
+                    </div>
+                    <div class="throttle-items" id="throttle-items"></div>
+                </div>
+
+                <!-- Ping Monitor -->
+                <div class="ping-card">
+                    <div class="ping-header">
+                        <h3>Latence réseau</h3>
+                        <button class="btn btn-small" id="refresh-ping">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
+                                <polyline points="23 4 23 10 17 10"></polyline>
+                                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                            </svg>
+                        </button>
+                    </div>
+                    <div class="ping-grid" id="ping-grid">
+                        <div class="ping-item">
+                            <span class="ping-name">Google</span>
+                            <span class="ping-value" id="ping-google">--</span>
+                        </div>
+                        <div class="ping-item">
+                            <span class="ping-name">Cloudflare</span>
+                            <span class="ping-value" id="ping-cloudflare">--</span>
+                        </div>
+                        <div class="ping-item">
+                            <span class="ping-name">Routeur</span>
+                            <span class="ping-value" id="ping-router">--</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Stats Globales Bots -->
+                <div class="global-stats-card">
+                    <h3>Stats Bots</h3>
+                    <div class="global-stats-grid" id="global-stats-grid">
+                        <div class="global-stat">
+                            <span class="global-stat-value" id="global-bots-online">-/-</span>
+                            <span class="global-stat-label">Bots en ligne</span>
+                        </div>
+                        <div class="global-stat">
+                            <span class="global-stat-value" id="global-memory">-- MB</span>
+                            <span class="global-stat-label">RAM totale</span>
+                        </div>
+                        <div class="global-stat">
+                            <span class="global-stat-value" id="global-cpu">--%</span>
+                            <span class="global-stat-label">CPU total</span>
+                        </div>
+                        <div class="global-stat">
+                            <span class="global-stat-value" id="global-restarts">--</span>
+                            <span class="global-stat-label">Restarts total</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Section Historique (NOUVEAU) -->
+            <section class="section" id="section-history">
+                <div class="history-header">
+                    <h2>Historique 24h</h2>
+                    <select id="history-range" class="history-select">
+                        <option value="1">1 heure</option>
+                        <option value="6">6 heures</option>
+                        <option value="24" selected>24 heures</option>
+                        <option value="168">7 jours</option>
+                    </select>
+                </div>
+                
+                <div class="chart-container">
+                    <h3>CPU & Température</h3>
+                    <canvas id="chart-cpu"></canvas>
+                </div>
+                
+                <div class="chart-container">
+                    <h3>Mémoire & Swap</h3>
+                    <canvas id="chart-memory"></canvas>
+                </div>
+                
+                <div class="chart-container">
+                    <h3>Load Average</h3>
+                    <canvas id="chart-load"></canvas>
+                </div>
+
+                <!-- Alertes récentes -->
+                <div class="alerts-history">
+                    <h3>Alertes récentes</h3>
+                    <div class="alerts-list" id="alerts-history-list">
+                        <div class="loading">Chargement...</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Section Bots -->
+            <section class="section" id="section-bots">
+                <div class="bots-grid" id="bots-grid">
+                    <!-- Dynamically populated -->
+                </div>
+            </section>
+
+            <!-- Section Actions Rapides (NOUVEAU) -->
+            <section class="section" id="section-actions">
+                <h2 class="section-title">Actions Rapides</h2>
+                
+                <div class="actions-grid">
+                    <button class="action-card" id="action-restart-all">
+                        <div class="action-icon warning">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <polyline points="23 4 23 10 17 10"></polyline>
+                                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                            </svg>
+                        </div>
+                        <span class="action-label">Restart All Bots</span>
+                        <span class="action-desc">Redémarre tous les bots PM2</span>
+                    </button>
+
+                    <button class="action-card" id="action-flush-logs">
+                        <div class="action-icon info">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M3 6h18"></path>
+                                <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path>
+                                <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
+                            </svg>
+                        </div>
+                        <span class="action-label">Vider les Logs</span>
+                        <span class="action-desc">Supprime tous les logs PM2</span>
+                    </button>
+
+                    <button class="action-card" id="action-reboot">
+                        <div class="action-icon danger">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+                                <line x1="12" y1="2" x2="12" y2="12"></line>
+                            </svg>
+                        </div>
+                        <span class="action-label">Reboot Pi</span>
+                        <span class="action-desc">Redémarre le Raspberry Pi</span>
+                    </button>
+                </div>
+            </section>
+
+            <!-- Section Network Sentinel -->
+            <section class="section" id="section-network">
+                <h2 class="section-title">
+                    Network Sentinel
+                    <a href="http://100.91.158.8:8000" target="_blank" class="external-link" title="Ouvrir Network Sentinel">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
+                            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                            <polyline points="15 3 21 3 21 9"></polyline>
+                            <line x1="10" y1="14" x2="21" y2="3"></line>
+                        </svg>
+                    </a>
+                </h2>
+                
+                <!-- Status -->
+                <div class="sentinel-status" id="sentinel-status">
+                    <div class="status-card">
+                        <span class="status-indicator offline" id="sentinel-indicator"></span>
+                        <span id="sentinel-status-text">Vérification...</span>
+                    </div>
+                </div>
+
+                <!-- Devices -->
+                <div class="sentinel-section">
+                    <h3>Appareils sur le réseau</h3>
+                    <div class="devices-grid" id="devices-grid">
+                        <div class="loading">Chargement...</div>
+                    </div>
+                </div>
+
+                <!-- Recent Alerts -->
+                <div class="sentinel-section">
+                    <h3>Alertes récentes</h3>
+                    <div class="sentinel-alerts" id="sentinel-alerts">
+                        <div class="loading">Chargement...</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Section qBittorrent -->
+            <section class="section" id="section-qbit">
+                <h2 class="section-title">
+                    qBittorrent
+                    <a href="http://100.91.158.8:8080" target="_blank" class="external-link" title="Ouvrir qBittorrent WebUI">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
+                            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                            <polyline points="15 3 21 3 21 9"></polyline>
+                            <line x1="10" y1="14" x2="21" y2="3"></line>
+                        </svg>
+                    </a>
+                </h2>
+
+                <!-- Status qBit -->
+                <div class="qbit-status" id="qbit-status">
+                    <div class="qbit-stats-grid">
+                        <div class="qbit-stat">
+                            <div class="qbit-stat-icon download">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                    <polyline points="7 10 12 15 17 10"></polyline>
+                                    <line x1="12" y1="15" x2="12" y2="3"></line>
+                                </svg>
+                            </div>
+                            <div class="qbit-stat-info">
+                                <span class="qbit-stat-value" id="qbit-dl-speed">-- KB/s</span>
+                                <span class="qbit-stat-label">Download</span>
+                            </div>
+                        </div>
+                        <div class="qbit-stat">
+                            <div class="qbit-stat-icon upload">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                    <polyline points="17 8 12 3 7 8"></polyline>
+                                    <line x1="12" y1="3" x2="12" y2="15"></line>
+                                </svg>
+                            </div>
+                            <div class="qbit-stat-info">
+                                <span class="qbit-stat-value" id="qbit-ul-speed">-- KB/s</span>
+                                <span class="qbit-stat-label">Upload</span>
+                            </div>
+                        </div>
+                        <div class="qbit-stat">
+                            <div class="qbit-stat-icon count">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                                    <polyline points="14 2 14 8 20 8"></polyline>
+                                </svg>
+                            </div>
+                            <div class="qbit-stat-info">
+                                <span class="qbit-stat-value" id="qbit-count">--</span>
+                                <span class="qbit-stat-label">Torrents</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Actions rapides qBit -->
+                <div class="qbit-actions">
+                    <button class="btn btn-small" id="qbit-pause-all" title="Tout mettre en pause">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                            <rect x="6" y="4" width="4" height="16"></rect>
+                            <rect x="14" y="4" width="4" height="16"></rect>
+                        </svg>
+                        Pause All
+                    </button>
+                    <button class="btn btn-small" id="qbit-resume-all" title="Tout reprendre">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                            <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                        </svg>
+                        Resume All
+                    </button>
+                    <button class="btn btn-small" id="qbit-refresh" title="Actualiser">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                            <polyline points="23 4 23 10 17 10"></polyline>
+                            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                        </svg>
+                    </button>
+                </div>
+
+                <!-- Liste des torrents -->
+                <div class="torrents-section">
+                    <h3>Torrents actifs</h3>
+                    <div class="torrents-list" id="torrents-list">
+                        <div class="loading">Chargement...</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Section Fichiers -->
+            <section class="section" id="section-files">
+                <h2 class="section-title">Explorateur de fichiers</h2>
+
+                <!-- Breadcrumb / Path -->
+                <div class="files-path">
+                    <button class="btn btn-small" id="files-back" title="Dossier parent">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                            <line x1="19" y1="12" x2="5" y2="12"></line>
+                            <polyline points="12 19 5 12 12 5"></polyline>
+                        </svg>
+                    </button>
+                    <div class="path-display" id="current-path">/home/Jaafar</div>
+                    <button class="btn btn-small" id="files-refresh" title="Actualiser">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                            <polyline points="23 4 23 10 17 10"></polyline>
+                            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                        </svg>
+                    </button>
+                </div>
+
+                <!-- Quick access -->
+                <div class="files-shortcuts">
+                    <button class="shortcut-btn" data-path="/home/Jaafar">Home</button>
+                    <button class="shortcut-btn" data-path="/home/Jaafar/Desktop">Desktop</button>
+                    <button class="shortcut-btn" data-path="/mnt/jaaf_hdd">HDD</button>
+                    <button class="shortcut-btn" data-path="/var/log">Logs</button>
+                </div>
+
+                <!-- Files list -->
+                <div class="files-list" id="files-list">
+                    <div class="loading">Chargement...</div>
+                </div>
+            </section>
+
+            <!-- Section Logs -->
+            <section class="section" id="section-logs">
+                <div class="logs-header">
+                    <select id="log-select" class="log-select">
+                        <option value="">Sélectionner un bot...</option>
+                    </select>
+                    <button class="btn btn-small" id="refresh-logs">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polyline points="23 4 23 10 17 10"></polyline>
+                            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                        </svg>
+                    </button>
+                </div>
+                <div class="logs-container">
+                    <div class="logs-tabs">
+                        <button class="log-tab active" data-log="out">Output</button>
+                        <button class="log-tab" data-log="error">Errors</button>
+                    </div>
+                    <pre class="logs-content" id="logs-content">Sélectionnez un bot pour voir les logs</pre>
+                </div>
+            </section>
+
+            <!-- Section Santé Système -->
+            <section class="section" id="section-health">
+                <h2 class="section-title">
+                    Santé Système
+                    <button class="btn btn-small" id="refresh-health" title="Actualiser">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                            <polyline points="23 4 23 10 17 10"></polyline>
+                            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                        </svg>
+                    </button>
+                </h2>
+
+                <!-- Services critiques -->
+                <div class="health-card">
+                    <div class="health-card-header">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+                            <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+                            <line x1="6" y1="6" x2="6.01" y2="6"></line>
+                            <line x1="6" y1="18" x2="6.01" y2="18"></line>
+                        </svg>
+                        <h3>Services Critiques</h3>
+                    </div>
+                    <div class="services-grid" id="services-grid">
+                        <div class="loading">Chargement...</div>
+                    </div>
+                </div>
+
+                <!-- Watchdog Status -->
+                <div class="health-card">
+                    <div class="health-card-header">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="12" cy="12" r="10"></circle>
+                            <path d="M12 6v6l4 2"></path>
+                        </svg>
+                        <h3>Watchdog</h3>
+                        <span class="status-badge" id="watchdog-status">--</span>
+                    </div>
+                    <div class="health-details" id="watchdog-details">
+                        <div class="health-detail">
+                            <span class="health-label">Service</span>
+                            <span class="health-value" id="watchdog-service">--</span>
+                        </div>
+                        <div class="health-detail">
+                            <span class="health-label">Device</span>
+                            <span class="health-value" id="watchdog-device">--</span>
+                        </div>
+                        <div class="health-detail">
+                            <span class="health-label">Timeout</span>
+                            <span class="health-value" id="watchdog-timeout">--</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Swap & zram -->
+                <div class="health-card">
+                    <div class="health-card-header">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                            <line x1="9" y1="3" x2="9" y2="21"></line>
+                        </svg>
+                        <h3>Swap & zram</h3>
+                    </div>
+                    <div class="swap-overview" id="swap-overview">
+                        <div class="swap-stat">
+                            <span class="swap-stat-value" id="swap-total">--</span>
+                            <span class="swap-stat-label">Total Swap</span>
+                        </div>
+                        <div class="swap-stat">
+                            <span class="swap-stat-value" id="swap-usage">--</span>
+                            <span class="swap-stat-label">Utilisé</span>
+                        </div>
+                        <div class="swap-stat">
+                            <span class="swap-stat-value" id="zram-ratio">--</span>
+                            <span class="swap-stat-label">Compression</span>
+                        </div>
+                    </div>
+                    <div class="swap-sources" id="swap-sources">
+                        <div class="loading">Chargement...</div>
+                    </div>
+                </div>
+
+                <!-- Disk SMART -->
+                <div class="health-card">
+                    <div class="health-card-header">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                            <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+                            <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+                        </svg>
+                        <h3>Disque HDD (SMART)</h3>
+                        <span class="status-badge" id="smart-health">--</span>
+                    </div>
+                    <div class="smart-details" id="smart-details">
+                        <div class="health-detail">
+                            <span class="health-label">Modèle</span>
+                            <span class="health-value" id="smart-model">--</span>
+                        </div>
+                        <div class="health-detail">
+                            <span class="health-label">Température</span>
+                            <span class="health-value" id="smart-temp">--</span>
+                        </div>
+                        <div class="health-detail">
+                            <span class="health-label">Heures ON</span>
+                            <span class="health-value" id="smart-hours">--</span>
+                        </div>
+                    </div>
+                    <div class="smart-errors" id="smart-errors"></div>
+                </div>
+
+                <!-- Boot History -->
+                <div class="health-card">
+                    <div class="health-card-header">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polyline points="23 4 23 10 17 10"></polyline>
+                            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                        </svg>
+                        <h3>Historique des Boots</h3>
+                    </div>
+                    <div class="boot-current" id="boot-current">
+                        <span class="boot-label">Boot actuel:</span>
+                        <span class="boot-value" id="current-boot-time">--</span>
+                    </div>
+                    <div class="boots-list" id="boots-list">
+                        <div class="loading">Chargement...</div>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- Modal pour les actions bot -->
+    <div class="modal" id="bot-modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 id="modal-bot-name">Bot Name</h3>
+                <button class="modal-close" id="modal-close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="modal-stats">
+                    <div class="modal-stat">
+                        <span class="label">Status</span>
+                        <span class="value" id="modal-status">--</span>
+                    </div>
+                    <div class="modal-stat">
+                        <span class="label">CPU</span>
+                        <span class="value" id="modal-cpu">--%</span>
+                    </div>
+                    <div class="modal-stat">
+                        <span class="label">Mémoire</span>
+                        <span class="value" id="modal-mem">-- MB</span>
+                    </div>
+                    <div class="modal-stat">
+                        <span class="label">Restarts</span>
+                        <span class="value" id="modal-restarts">--</span>
+                    </div>
+                </div>
+                <div class="modal-actions">
+                    <button class="btn btn-success" data-action="start">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                        </svg>
+                        Start
+                    </button>
+                    <button class="btn btn-warning" data-action="restart">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polyline points="23 4 23 10 17 10"></polyline>
+                            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                        </svg>
+                        Restart
+                    </button>
+                    <button class="btn btn-danger" data-action="stop">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="6" y="6" width="12" height="12"></rect>
+                        </svg>
+                        Stop
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal de confirmation -->
+    <div class="modal" id="confirm-modal">
+        <div class="modal-content modal-small">
+            <div class="modal-header">
+                <h3 id="confirm-title">Confirmation</h3>
+                <button class="modal-close" id="confirm-close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p id="confirm-message">Êtes-vous sûr ?</p>
+                <div class="modal-actions">
+                    <button class="btn btn-secondary" id="confirm-cancel">Annuler</button>
+                    <button class="btn btn-danger" id="confirm-ok">Confirmer</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Paramètres -->
+    <div class="modal" id="settings-modal">
+        <div class="modal-content modal-settings">
+            <div class="modal-header">
+                <h3>Paramètres</h3>
+                <button class="modal-close" id="settings-close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <!-- Thème -->
+                <div class="settings-section">
+                    <h4>Apparence</h4>
+                    <div class="setting-row">
+                        <span class="setting-label">Thème</span>
+                        <div class="theme-toggle" id="theme-toggle">
+                            <button class="theme-btn active" data-theme="dark">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                                </svg>
+                                Sombre
+                            </button>
+                            <button class="theme-btn" data-theme="light">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="5"></circle>
+                                    <line x1="12" y1="1" x2="12" y2="3"></line>
+                                    <line x1="12" y1="21" x2="12" y2="23"></line>
+                                    <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+                                    <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+                                    <line x1="1" y1="12" x2="3" y2="12"></line>
+                                    <line x1="21" y1="12" x2="23" y2="12"></line>
+                                    <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+                                    <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+                                </svg>
+                                Clair
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Notifications Discord -->
+                <div class="settings-section">
+                    <h4>Notifications Discord</h4>
+                    <p class="setting-desc">Reçois des alertes sur Discord (crash bot, température, etc.)</p>
+                    <div class="webhook-status" id="webhook-status">
+                        <span class="status-indicator offline"></span>
+                        <span>Non configuré</span>
+                    </div>
+                    <input type="url" id="webhook-input" placeholder="https://discord.com/api/webhooks/..." class="webhook-input">
+                    <div class="webhook-actions">
+                        <button class="btn btn-primary" id="save-webhook">Sauvegarder</button>
+                        <button class="btn btn-secondary" id="test-webhook">Tester</button>
+                    </div>
+                </div>
+
+                <!-- Infos Système -->
+                <div class="settings-section">
+                    <h4>Informations</h4>
+                    <div class="info-list">
+                        <div class="info-row">
+                            <span class="info-key">Raspberry Pi</span>
+                            <span class="info-val" id="info-pi-model">--</span>
+                        </div>
+                        <div class="info-row">
+                            <span class="info-key">OS</span>
+                            <span class="info-val" id="info-os">--</span>
+                        </div>
+                        <div class="info-row">
+                            <span class="info-key">Kernel</span>
+                            <span class="info-val" id="info-kernel">--</span>
+                        </div>
+                        <div class="info-row">
+                            <span class="info-key">Python</span>
+                            <span class="info-val" id="info-python">--</span>
+                        </div>
+                        <div class="info-row">
+                            <span class="info-key">Node.js</span>
+                            <span class="info-val" id="info-node">--</span>
+                        </div>
+                        <div class="info-row">
+                            <span class="info-key">IP Locale</span>
+                            <span class="info-val" id="info-ip-local">--</span>
+                        </div>
+                        <div class="info-row">
+                            <span class="info-key">IP Tailscale</span>
+                            <span class="info-val" id="info-ip-tailscale">--</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Version -->
+                <div class="settings-footer">
+                    <span>Command Center v2.1</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>
