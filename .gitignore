@@ -38,5 +38,9 @@ Thumbs.db
 *.log
 logs/
 
+# Browser validation artifacts
+.playwright-cli/
+output/playwright/
+
 # PM2
 ecosystem.config.js

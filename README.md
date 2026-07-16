@@ -1,12 +1,19 @@
 # Command Center
 
-Dashboard de monitoring pour Raspberry Pi avec surveillance en temps réel, gestion des bots PM2, et monitoring de santé système.
+Cockpit opérationnel pour Raspberry Pi avec surveillance en temps réel, gestion des processus PM2 et diagnostic de santé système.
 
 ![Raspberry Pi](https://img.shields.io/badge/Raspberry%20Pi-5-c51a4a?logo=raspberrypi)
 ![Python](https://img.shields.io/badge/Python-3.11+-3776ab?logo=python)
 ![Flask](https://img.shields.io/badge/Flask-2.x-000000?logo=flask)
 
 ## Fonctionnalités
+
+### Cockpit opérationnel v3
+- **Score de santé** calculé en direct à partir du CPU, de la température, de la RAM, du swap, du disque, du throttling et des processus PM2
+- **Priorité recommandée** qui transforme les métriques en prochaine action concrète
+- **Palette de commandes** avec `Ctrl+K` ou `/` pour naviguer et agir sans chercher dans les menus
+- **Navigation mémorisée** dans l’URL pour rouvrir ou partager directement une vue
+- **Interface industrielle responsive** optimisée pour écran de contrôle, tablette et mobile
 
 ### Monitoring Système
 - **CPU**: Utilisation, température, fréquence, load average
@@ -40,6 +47,17 @@ Dashboard de monitoring pour Raspberry Pi avec surveillance en temps réel, gest
 - **Notifications Discord**: Alertes via webhook (crash bot, température, etc.)
 - **PWA**: Installation sur mobile comme app native
 - **Thème**: Mode sombre/clair
+- **Résilience**: pause du flux temps réel quand l’application est masquée, reprise automatique et mode PWA hors ligne
+
+## Optimisations v3
+
+- Un seul flux SSE par onglet, sans double initialisation ni notifications dupliquées
+- Cache anti-concurrence pour éviter plusieurs collectes système/PM2 simultanées
+- Mesure CPU plus rapide et rafraîchissements DOM réduits quand les processus n’ont pas changé
+- Pings Google, Cloudflare et routeur exécutés en parallèle
+- Requêtes historiques bornées pour protéger le Raspberry Pi contre les charges accidentelles
+- SQLite en WAL avec temporisation pour les workers concurrents
+- Validation stricte des chemins réels dans l’explorateur et protection des racines contre la suppression
 
 ## Installation
 
@@ -166,6 +184,25 @@ max-temperature = 85000
 Par défaut, le dashboard est accessible sur le port **5050**:
 - Local: `http://localhost:5050`
 - Réseau: `http://<ip-du-pi>:5050`
+
+Le port peut être changé avec `COMMAND_CENTER_PORT`. Les autres variables utiles sont :
+
+| Variable | Valeur par défaut |
+|----------|-------------------|
+| `COMMAND_CENTER_PORT` | `5050` |
+| `COMMAND_CENTER_DATA_DIR` | `<projet>/data` |
+| `NETWORK_SENTINEL_URL` | `http://localhost:8000` |
+| `QBITTORRENT_URL` | `http://localhost:8080` |
+| `PM2_PATH` | `/usr/bin/pm2` |
+| `BOOT_CONFIG_PATH` | `/boot/firmware/config.txt` |
+
+## Tests
+
+```bash
+source venv/bin/activate
+python -m unittest discover -s tests -v
+node --check static/js/app.js
+```
 
 ## License
 
