@@ -5,30 +5,48 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="theme-color" content="#0f172a">
+    <meta name="theme-color" content="#07110f">
     <title>Command Center</title>
     <link rel="manifest" href="/static/manifest.json">
+    <link rel="icon" href="/static/icons/icon-192.png" type="image/png">
     <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
-    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/style.css?v=20260716">
     <!-- Chart.js pour les graphiques -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
     <div class="app">
         <!-- Header -->
         <header class="header">
             <div class="header-left">
-                <h1>Command Center</h1>
+                <div class="brand-lockup">
+                    <span class="brand-kicker">RPI // OPS</span>
+                    <h1>Command Center</h1>
+                </div>
                 <span class="status-badge" id="connection-status">
                     <span class="status-dot"></span>
                     <span>Connecté</span>
                 </span>
             </div>
             <div class="header-right">
+                <button class="command-trigger" id="command-palette-btn" type="button" aria-label="Ouvrir la palette de commandes">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <circle cx="11" cy="11" r="7"></circle>
+                        <line x1="16.65" y1="16.65" x2="21" y2="21"></line>
+                    </svg>
+                    <span>Commander</span>
+                    <kbd>Ctrl K</kbd>
+                </button>
                 <button class="icon-btn" id="settings-btn" title="Paramètres">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <circle cx="12" cy="12" r="3"></circle>
                         <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                    </svg>
+                </button>
+                <button class="icon-btn" id="hard-refresh-btn" title="Rafraîchir l'interface">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <polyline points="23 4 23 10 17 10"></polyline>
+                        <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
                     </svg>
                 </button>
                 <span class="last-update" id="last-update">--:--:--</span>
@@ -44,6 +62,12 @@
                     <line x1="12" y1="17" x2="12" y2="21"></line>
                 </svg>
                 <span>Système</span>
+            </button>
+            <button class="nav-btn" data-section="health">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+                </svg>
+                <span>Santé</span>
             </button>
             <button class="nav-btn" data-section="history">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -98,18 +122,39 @@
                 </svg>
                 <span>Logs</span>
             </button>
-            <button class="nav-btn" data-section="health">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
-                </svg>
-                <span>Santé</span>
-            </button>
         </nav>
 
         <!-- Main Content -->
         <main class="main">
             <!-- Section Système -->
             <section class="section active" id="section-system">
+                <div class="mission-control" id="mission-control">
+                    <div class="mission-score" id="mission-score" style="--score: 0">
+                        <span class="mission-score-value" id="mission-score-value">--</span>
+                        <span class="mission-score-label">santé</span>
+                    </div>
+                    <div class="mission-brief">
+                        <span class="mission-eyebrow">État opérationnel</span>
+                        <h2 id="mission-title">Synchronisation du cockpit…</h2>
+                        <p id="mission-summary">Analyse du système, des processus et des signaux faibles en cours.</p>
+                        <div class="mission-meta">
+                            <button class="mission-chip" type="button" data-jump="health">
+                                <span id="mission-issues">--</span> points d’attention
+                            </button>
+                            <button class="mission-chip" type="button" data-jump="bots">
+                                <span id="mission-bots">--/--</span> processus en ligne
+                            </button>
+                            <span class="mission-chip passive"><span id="mission-uptime">--</span> uptime</span>
+                        </div>
+                    </div>
+                    <div class="mission-focus">
+                        <span class="mission-focus-label">Priorité recommandée</span>
+                        <strong id="mission-focus-title">Maintenir la surveillance</strong>
+                        <p id="mission-focus-detail">Aucune action requise pour le moment.</p>
+                        <button class="btn btn-primary" id="mission-focus-action" type="button" data-jump="health">Ouvrir le diagnostic</button>
+                    </div>
+                </div>
+
                 <!-- Alertes -->
                 <div class="alerts-container" id="alerts-container"></div>
                 
@@ -276,6 +321,55 @@
                         </div>
                     </div>
                 </div>
+
+                <div class="snapshot-card">
+                    <div class="snapshot-header">
+                        <div>
+                            <h3>Surveillance 30 min</h3>
+                            <p id="snapshot-meta">Aucun snapshot disponible</p>
+                        </div>
+                        <button class="btn btn-small" id="refresh-snapshot">Actualiser</button>
+                    </div>
+
+                    <div class="snapshot-summary-row">
+                        <span class="snapshot-severity ok" id="snapshot-severity">Stable</span>
+                        <span id="snapshot-summary">Les snapshots apparaitront ici apres la premiere collecte.</span>
+                    </div>
+
+                    <div class="snapshot-stats-grid">
+                        <div class="snapshot-stat">
+                            <span class="snapshot-stat-label">Load 1m</span>
+                            <span class="snapshot-stat-value" id="snapshot-load">--</span>
+                        </div>
+                        <div class="snapshot-stat">
+                            <span class="snapshot-stat-label">Temperature</span>
+                            <span class="snapshot-stat-value" id="snapshot-temp">--</span>
+                        </div>
+                        <div class="snapshot-stat">
+                            <span class="snapshot-stat-label">Processus</span>
+                            <span class="snapshot-stat-value" id="snapshot-process-count">--</span>
+                        </div>
+                        <div class="snapshot-stat">
+                            <span class="snapshot-stat-label">Conteneurs actifs</span>
+                            <span class="snapshot-stat-value" id="snapshot-container-count">--</span>
+                        </div>
+                    </div>
+
+                    <div class="snapshot-columns">
+                        <div class="snapshot-column">
+                            <h4>Top CPU</h4>
+                            <div class="snapshot-list" id="snapshot-top-cpu">
+                                <div class="loading">Chargement...</div>
+                            </div>
+                        </div>
+                        <div class="snapshot-column">
+                            <h4>Top RAM</h4>
+                            <div class="snapshot-list" id="snapshot-top-memory">
+                                <div class="loading">Chargement...</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </section>
 
             <!-- Section Historique (NOUVEAU) -->
@@ -312,6 +406,13 @@
                         <div class="loading">Chargement...</div>
                     </div>
                 </div>
+
+                <div class="alerts-history">
+                    <h3>Snapshots récents</h3>
+                    <div class="snapshot-history-list" id="snapshot-history-list">
+                        <div class="loading">Chargement...</div>
+                    </div>
+                </div>
             </section>
 
             <!-- Section Bots -->
@@ -326,6 +427,23 @@
                 <h2 class="section-title">Actions Rapides</h2>
                 
                 <div class="actions-grid">
+                    <button class="action-card" id="action-collect-snapshot">
+                        <div class="action-icon info">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M12 2v6"></path>
+                                <path d="M12 16v6"></path>
+                                <path d="m4.93 4.93 4.24 4.24"></path>
+                                <path d="m14.83 14.83 4.24 4.24"></path>
+                                <path d="M2 12h6"></path>
+                                <path d="M16 12h6"></path>
+                                <path d="m4.93 19.07 4.24-4.24"></path>
+                                <path d="m14.83 9.17 4.24-4.24"></path>
+                            </svg>
+                        </div>
+                        <span class="action-label">Collecter Snapshot</span>
+                        <span class="action-desc">Force une photo systeme complete maintenant</span>
+                    </button>
+
                     <button class="action-card" id="action-restart-all">
                         <div class="action-icon warning">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -559,7 +677,9 @@
                 </h2>
 
                 <!-- Services critiques -->
-                <div class="health-card">
+                <div class="health-grid">
+                    <!-- Services critiques -->
+                    <div class="health-card">
                     <div class="health-card-header">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                             <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
@@ -628,6 +748,45 @@
                     </div>
                 </div>
 
+                <div class="health-card">
+                    <div class="health-card-header">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="12" cy="12" r="3"></circle>
+                            <path d="M12 2v3"></path>
+                            <path d="M12 19v3"></path>
+                            <path d="m4.93 4.93 2.12 2.12"></path>
+                            <path d="m16.95 16.95 2.12 2.12"></path>
+                            <path d="M2 12h3"></path>
+                            <path d="M19 12h3"></path>
+                            <path d="m4.93 19.07 2.12-2.12"></path>
+                            <path d="m16.95 7.05 2.12-2.12"></path>
+                        </svg>
+                        <h3>Ventilation</h3>
+                        <span class="status-badge" id="fan-status">--</span>
+                    </div>
+                    <div class="health-details" id="fan-details">
+                        <div class="health-detail">
+                            <span class="health-label">Mode</span>
+                            <span class="health-value" id="fan-mode">--</span>
+                        </div>
+                        <div class="health-detail">
+                            <span class="health-label">Vitesse</span>
+                            <span class="health-value" id="fan-speed">--</span>
+                        </div>
+                        <div class="health-detail">
+                            <span class="health-label">Niveau</span>
+                            <span class="health-value" id="fan-level">--</span>
+                        </div>
+                        <div class="health-detail">
+                            <span class="health-label">CPU</span>
+                            <span class="health-value" id="fan-temp">--</span>
+                        </div>
+                    </div>
+                    <div class="fan-profile" id="fan-profile">
+                        <div class="loading">Chargement...</div>
+                    </div>
+                </div>
+
                 <!-- Disk SMART -->
                 <div class="health-card">
                     <div class="health-card-header">
@@ -673,8 +832,31 @@
                         <div class="loading">Chargement...</div>
                     </div>
                 </div>
+                </div>
             </section>
         </main>
+    </div>
+
+    <!-- Palette de commandes -->
+    <div class="command-palette" id="command-palette" role="dialog" aria-modal="true" aria-labelledby="command-palette-title" aria-hidden="true">
+        <div class="command-backdrop" data-command-close></div>
+        <div class="command-panel">
+            <div class="command-search">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7"></circle>
+                    <line x1="16.65" y1="16.65" x2="21" y2="21"></line>
+                </svg>
+                <label class="sr-only" id="command-palette-title" for="command-search-input">Rechercher une commande</label>
+                <input id="command-search-input" type="search" autocomplete="off" placeholder="Aller à une vue ou lancer une action…">
+                <kbd>Esc</kbd>
+            </div>
+            <div class="command-context" id="command-context">Navigation et actions rapides</div>
+            <div class="command-results" id="command-results" role="listbox"></div>
+            <div class="command-footer">
+                <span><kbd>↑</kbd><kbd>↓</kbd> naviguer</span>
+                <span><kbd>Entrée</kbd> exécuter</span>
+            </div>
+        </div>
     </div>
 
     <!-- Modal pour les actions bot -->
@@ -835,12 +1017,13 @@
 
                 <!-- Version -->
                 <div class="settings-footer">
-                    <span>Command Center v2.1</span>
+                    <span>Command Center v3.0 · Ops cockpit</span>
                 </div>
             </div>
         </div>
     </div>
 
-    <script src="/static/js/app.js"></script>
+    <div class="sr-only" id="live-region" aria-live="polite"></div>
+    <script defer src="/static/js/app.js?v=20260716"></script>
 </body>
 </html>

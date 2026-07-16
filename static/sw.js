@@ -1,4 +1,4 @@
-const CACHE_NAME = 'command-center-v1';
+const CACHE_NAME = 'command-center-v3-20260716';
 const urlsToCache = [
     '/',
     '/static/css/style.css',
@@ -33,6 +33,10 @@ self.addEventListener('activate', (event) => {
 
 // Fetch - Network first, fallback to cache
 self.addEventListener('fetch', (event) => {
+    if (event.request.method !== 'GET') {
+        return;
+    }
+
     // Skip API calls and SSE
     if (event.request.url.includes('/api/')) {
         return;
@@ -50,9 +54,19 @@ self.addEventListener('fetch', (event) => {
                 }
                 return response;
             })
-            .catch(() => {
-                // Fallback to cache if offline
-                return caches.match(event.request);
+            .catch(async () => {
+                // Ignore cache-busting query strings so the installed PWA
+                // remains usable after a hard refresh while offline.
+                const cached = await caches.match(event.request, { ignoreSearch: true });
+                if (cached) return cached;
+                if (event.request.mode === 'navigate') return caches.match('/');
+                return Response.error();
             })
     );
+});
+
+self.addEventListener('message', (event) => {
+    if (event.data && event.data.type === 'SKIP_WAITING') {
+        self.skipWaiting();
+    }
 });

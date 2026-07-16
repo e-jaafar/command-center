@@ -5,23 +5,46 @@ Gère les bots Discord, monitoring système et Network Sentinel
 v2.0 - Avec historique, notifications et actions rapides
 """
 
+import argparse
 import json
 import subprocess
 import time
 import os
 import threading
 import sqlite3
-from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from functools import wraps
 from flask import Flask, render_template, jsonify, Response, request
 import psutil
 
 app = Flask(__name__)
 
 # Configuration
-NETWORK_SENTINEL_URL = "http://localhost:8000"
-PM2_PATH = "/usr/bin/pm2"
-DATA_DIR = "/home/Jaafar/Desktop/command-center/data"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+NETWORK_SENTINEL_URL = os.getenv("NETWORK_SENTINEL_URL", "http://localhost:8000")
+PM2_PATH = os.getenv("PM2_PATH", "/usr/bin/pm2")
+DATA_DIR = os.getenv("COMMAND_CENTER_DATA_DIR", os.path.join(BASE_DIR, "data"))
 DB_PATH = f"{DATA_DIR}/metrics.db"
+SNAPSHOT_INTERVAL_SECONDS = 1800
+SNAPSHOT_GRACE_SECONDS = 300
+ALERT_CHECK_INTERVAL_SECONDS = 30
+LIVE_SYSTEM_CACHE_TTL = 2
+LIVE_PM2_CACHE_TTL = 5
+SNAPSHOT_RETENTION_DAYS = 30
+BOOT_CONFIG_PATH = os.getenv('BOOT_CONFIG_PATH', '/boot/firmware/config.txt')
+
+DEFAULT_FAN_PROFILE = [
+    {"label": "Level 1", "temp_c": 50.0, "hyst_c": 5.0, "pwm": 75},
+    {"label": "Level 2", "temp_c": 60.0, "hyst_c": 5.0, "pwm": 125},
+    {"label": "Level 3", "temp_c": 67.5, "hyst_c": 5.0, "pwm": 175},
+    {"label": "Level 4", "temp_c": 75.0, "hyst_c": 5.0, "pwm": 250},
+]
+
+cache_lock = threading.Lock()
+cache_key_locks = {}
+runtime_cache = {}
+db_write_lock = threading.RLock()
 
 # Network Sentinel auth
 SENTINEL_TOKEN = None
@@ -84,11 +107,40 @@ notification_state = {
 # DATABASE - Historique des métriques
 # =============================================================================
 
+def db_connect():
+    """Create a SQLite connection configured for concurrent dashboard workers."""
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.execute('PRAGMA busy_timeout=15000')
+    return conn
+
+
+def utc_iso(value):
+    """Expose SQLite UTC timestamps as unambiguous ISO-8601 values."""
+    if not value:
+        return value
+    normalized = str(value).replace(' ', 'T')
+    if normalized.endswith('Z') or '+' in normalized[10:]:
+        return normalized
+    return f"{normalized}Z"
+
+
+def serialized_db_write(func):
+    """Serialize local writes while SQLite handles any external process wait."""
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        with db_write_lock:
+            return func(*args, **kwargs)
+    return wrapper
+
+
 def init_db():
     """Initialise la base de données SQLite"""
     os.makedirs(DATA_DIR, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = db_connect()
     c = conn.cursor()
+    c.execute('PRAGMA journal_mode=WAL')
+    c.execute('PRAGMA synchronous=NORMAL')
+    c.execute('PRAGMA busy_timeout=5000')
     
     # Table des métriques système
     c.execute('''
@@ -138,19 +190,43 @@ def init_db():
             restarts INTEGER
         )
     ''')
+
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS system_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+            source TEXT,
+            cpu_percent REAL,
+            memory_percent REAL,
+            swap_percent REAL,
+            temperature REAL,
+            disk_percent REAL,
+            load_1min REAL,
+            severity TEXT,
+            summary TEXT,
+            stats_json TEXT,
+            top_cpu_json TEXT,
+            top_memory_json TEXT,
+            containers_json TEXT,
+            services_json TEXT,
+            bots_json TEXT
+        )
+    ''')
     
     # Index pour les requêtes temporelles
     c.execute('CREATE INDEX IF NOT EXISTS idx_metrics_timestamp ON metrics(timestamp)')
     c.execute('CREATE INDEX IF NOT EXISTS idx_alerts_timestamp ON alerts(timestamp)')
     c.execute('CREATE INDEX IF NOT EXISTS idx_bot_history_timestamp ON bot_history(timestamp)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_system_snapshots_timestamp ON system_snapshots(timestamp)')
     
     conn.commit()
     conn.close()
 
+@serialized_db_write
 def save_metrics(stats):
     """Sauvegarde les métriques dans la DB"""
     try:
-        conn = sqlite3.connect(DB_PATH)
+        conn = db_connect()
         c = conn.cursor()
         c.execute('''
             INSERT INTO metrics (cpu_percent, memory_percent, swap_percent, temperature, 
@@ -174,7 +250,7 @@ def save_metrics(stats):
 def get_metrics_history(hours=24):
     """Récupère l'historique des métriques"""
     try:
-        conn = sqlite3.connect(DB_PATH)
+        conn = db_connect()
         c = conn.cursor()
         
         since = datetime.utcnow() - timedelta(hours=hours)
@@ -190,7 +266,7 @@ def get_metrics_history(hours=24):
         conn.close()
         
         return [{
-            'timestamp': row[0],
+            'timestamp': utc_iso(row[0]),
             'cpu': row[1],
             'memory': row[2],
             'swap': row[3],
@@ -202,24 +278,53 @@ def get_metrics_history(hours=24):
         print(f"Error getting metrics history: {e}")
         return []
 
+@serialized_db_write
 def cleanup_old_metrics():
-    """Supprime les métriques de plus de 7 jours"""
+    """Prune uniquement les snapshots arrivés en fin de rétention."""
     try:
-        conn = sqlite3.connect(DB_PATH)
+        conn = db_connect()
         c = conn.cursor()
-        week_ago = datetime.utcnow() - timedelta(days=7)
-        c.execute('DELETE FROM metrics WHERE timestamp < ?', (week_ago.strftime('%Y-%m-%d %H:%M:%S'),))
-        c.execute('DELETE FROM alerts WHERE timestamp < ?', (week_ago.strftime('%Y-%m-%d %H:%M:%S'),))
-        c.execute('DELETE FROM bot_history WHERE timestamp < ?', (week_ago.strftime('%Y-%m-%d %H:%M:%S'),))
+        snapshot_cutoff = datetime.utcnow() - timedelta(days=SNAPSHOT_RETENTION_DAYS)
+        c.execute('DELETE FROM system_snapshots WHERE timestamp < ?', (snapshot_cutoff.strftime('%Y-%m-%d %H:%M:%S'),))
         conn.commit()
         conn.close()
     except Exception as e:
         print(f"Error cleaning up metrics: {e}")
 
+
+def get_cached_value(key, ttl, producer, force_refresh=False):
+    now = time.time()
+    with cache_lock:
+        entry = runtime_cache.get(key)
+        if entry and not force_refresh and now - entry['timestamp'] < ttl:
+            return entry['value']
+
+        key_lock = cache_key_locks.setdefault(key, threading.Lock())
+
+    # Prevent the SSE stream, background monitor and API requests from all
+    # recomputing the same relatively expensive value at the same time.
+    with key_lock:
+        now = time.time()
+        with cache_lock:
+            entry = runtime_cache.get(key)
+            if entry and not force_refresh and now - entry['timestamp'] < ttl:
+                return entry['value']
+
+        value = producer()
+
+        with cache_lock:
+            runtime_cache[key] = {
+                'timestamp': time.time(),
+                'value': value,
+            }
+
+        return value
+
+@serialized_db_write
 def save_bot_history(bots):
     """Sauvegarde l'état des bots dans l'historique"""
     try:
-        conn = sqlite3.connect(DB_PATH)
+        conn = db_connect()
         c = conn.cursor()
         for bot in bots:
             c.execute('''
@@ -240,7 +345,7 @@ def save_bot_history(bots):
 def get_bot_history(hours=24):
     """Récupère l'historique des bots"""
     try:
-        conn = sqlite3.connect(DB_PATH)
+        conn = db_connect()
         c = conn.cursor()
         
         since = datetime.utcnow() - timedelta(hours=hours)
@@ -261,7 +366,7 @@ def get_bot_history(hours=24):
             if bot_name not in bots_data:
                 bots_data[bot_name] = []
             bots_data[bot_name].append({
-                'timestamp': row[0],
+                'timestamp': utc_iso(row[0]),
                 'status': row[2],
                 'cpu': row[3],
                 'memory': row[4],
@@ -277,10 +382,11 @@ def get_bot_history(hours=24):
 # NOTIFICATIONS
 # =============================================================================
 
+@serialized_db_write
 def save_alert(alert_type, message, severity="warning"):
     """Sauvegarde une alerte dans la DB"""
     try:
-        conn = sqlite3.connect(DB_PATH)
+        conn = db_connect()
         c = conn.cursor()
         c.execute('''
             INSERT INTO alerts (type, message, severity)
@@ -294,7 +400,7 @@ def save_alert(alert_type, message, severity="warning"):
 def get_alerts(limit=50):
     """Récupère les alertes récentes"""
     try:
-        conn = sqlite3.connect(DB_PATH)
+        conn = db_connect()
         c = conn.cursor()
         c.execute('''
             SELECT timestamp, type, message, severity
@@ -307,7 +413,7 @@ def get_alerts(limit=50):
         conn.close()
         
         return [{
-            'timestamp': row[0],
+            'timestamp': utc_iso(row[0]),
             'type': row[1],
             'message': row[2],
             'severity': row[3]
@@ -319,7 +425,7 @@ def get_alerts(limit=50):
 def get_discord_webhook():
     """Récupère le webhook Discord depuis la config"""
     try:
-        conn = sqlite3.connect(DB_PATH)
+        conn = db_connect()
         c = conn.cursor()
         c.execute('SELECT value FROM config WHERE key = ?', ('discord_webhook',))
         row = c.fetchone()
@@ -328,10 +434,11 @@ def get_discord_webhook():
     except:
         return None
 
+@serialized_db_write
 def set_discord_webhook(webhook_url):
     """Sauvegarde le webhook Discord"""
     try:
-        conn = sqlite3.connect(DB_PATH)
+        conn = db_connect()
         c = conn.cursor()
         c.execute('''
             INSERT OR REPLACE INTO config (key, value)
@@ -511,9 +618,149 @@ def get_throttle_status():
         pass
     return None
 
-def get_system_stats():
+
+def get_fan_profile():
+    profile = [dict(level) for level in DEFAULT_FAN_PROFILE]
+
+    if not os.path.exists(BOOT_CONFIG_PATH):
+        return profile
+
+    try:
+        with open(BOOT_CONFIG_PATH, 'r') as config_file:
+            for raw_line in config_file:
+                line = raw_line.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+
+                key, value = line.split('=', 1)
+                key = key.strip()
+                value = value.strip()
+
+                if key == 'dtparam' and '=' in value:
+                    key, value = value.split('=', 1)
+                    key = key.strip()
+                    value = value.strip()
+
+                for idx in range(4):
+                    if key == f'fan_temp{idx}':
+                        profile[idx]['temp_c'] = round(int(value) / 1000.0, 1)
+                    elif key == f'fan_temp{idx}_hyst':
+                        profile[idx]['hyst_c'] = round(int(value) / 1000.0, 1)
+                    elif key == f'fan_temp{idx}_speed':
+                        profile[idx]['pwm'] = int(value)
+    except Exception:
+        return profile
+
+    return profile
+
+
+def get_runtime_fan_profile(configured_profile):
+    runtime_temps = []
+
+    try:
+        for idx in range(1, 5):
+            with open(f'/sys/class/thermal/thermal_zone0/trip_point_{idx}_temp', 'r') as trip_file:
+                runtime_temps.append(round(int(trip_file.read().strip()) / 1000.0, 1))
+    except Exception:
+        return [dict(level) for level in configured_profile], False
+
+    same_profile = len(runtime_temps) == 4 and all(
+        abs(runtime_temps[idx] - configured_profile[idx]['temp_c']) < 0.2
+        for idx in range(4)
+    )
+
+    source = configured_profile if same_profile else DEFAULT_FAN_PROFILE
+    runtime_profile = []
+    for idx, temp_c in enumerate(runtime_temps):
+        runtime_profile.append({
+            'label': source[idx]['label'],
+            'temp_c': temp_c,
+            'hyst_c': source[idx]['hyst_c'],
+            'pwm': source[idx]['pwm'],
+        })
+
+    return runtime_profile, not same_profile
+
+
+def get_fan_status():
+    configured_profile = get_fan_profile()
+    runtime_profile, pending_reboot_profile = get_runtime_fan_profile(configured_profile)
+    result = {
+        "available": False,
+        "control_mode": "firmware-auto",
+        "device": None,
+        "current_state": None,
+        "max_state": None,
+        "speed_pwm": None,
+        "speed_percent": 0,
+        "state_label": "Inactif",
+        "temperature": get_cpu_temp(),
+        "profile": [],
+        "configured_profile": [],
+        "pending_reboot_profile": pending_reboot_profile,
+        "rpm_available": False,
+        "rpm": None,
+    }
+
+    try:
+        cooling_base = '/sys/class/thermal/cooling_device0'
+        type_path = os.path.join(cooling_base, 'type')
+        state_path = os.path.join(cooling_base, 'cur_state')
+        max_state_path = os.path.join(cooling_base, 'max_state')
+
+        if not os.path.exists(type_path):
+            return result
+
+        with open(type_path, 'r') as fan_type_file:
+            result['device'] = fan_type_file.read().strip()
+
+        with open(state_path, 'r') as fan_state_file:
+            result['current_state'] = int(fan_state_file.read().strip())
+
+        with open(max_state_path, 'r') as fan_max_file:
+            result['max_state'] = int(fan_max_file.read().strip())
+
+        result['available'] = True
+
+        for idx, level in enumerate(runtime_profile, start=1):
+            pwm_value = level['pwm']
+            result['profile'].append({
+                'level': idx,
+                'temp_c': level['temp_c'],
+                'hyst_c': level['hyst_c'],
+                'pwm': pwm_value,
+                'percent': round((pwm_value / 255.0) * 100),
+            })
+
+        for idx, level in enumerate(configured_profile, start=1):
+            result['configured_profile'].append({
+                'level': idx,
+                'temp_c': level['temp_c'],
+                'hyst_c': level['hyst_c'],
+                'pwm': level['pwm'],
+                'percent': round((level['pwm'] / 255.0) * 100),
+            })
+
+        if result['current_state'] == 0:
+            result['speed_pwm'] = 0
+            result['speed_percent'] = 0
+            result['state_label'] = 'Arret'
+        elif 1 <= result['current_state'] <= len(runtime_profile):
+            active_level = runtime_profile[result['current_state'] - 1]
+            result['speed_pwm'] = active_level['pwm']
+            result['speed_percent'] = round((active_level['pwm'] / 255.0) * 100)
+            result['state_label'] = f"Niveau {result['current_state']}"
+        else:
+            result['state_label'] = f"Etat {result['current_state']}"
+
+    except Exception as e:
+        result['error'] = str(e)
+
+    return result
+
+def collect_system_stats():
     """Récupère toutes les stats système"""
-    cpu_percent = psutil.cpu_percent(interval=0.5)
+    cpu_percent = psutil.cpu_percent(interval=0.1)
     cpu_freq = psutil.cpu_freq()
     cpu_count = psutil.cpu_count()
     
@@ -534,14 +781,18 @@ def get_system_stats():
     uptime_str = f"{uptime.days}j {uptime.seconds // 3600}h {(uptime.seconds % 3600) // 60}m"
     
     load = os.getloadavg()
+    fan_status = get_fan_status()
+    cpu_temperature = fan_status.get('temperature')
+    if cpu_temperature is None:
+        cpu_temperature = get_cpu_temp()
     
     return {
-        "timestamp": datetime.now().isoformat(),
+        "timestamp": datetime.now().astimezone().isoformat(),
         "cpu": {
             "percent": cpu_percent,
             "frequency": cpu_freq.current if cpu_freq else None,
             "cores": cpu_count,
-            "temperature": get_cpu_temp(),
+            "temperature": cpu_temperature,
             "load_avg": {
                 "1min": round(load[0], 2),
                 "5min": round(load[1], 2),
@@ -584,16 +835,26 @@ def get_system_stats():
             "sent_gb": round(net.bytes_sent / (1024**3), 2),
             "recv_gb": round(net.bytes_recv / (1024**3), 2)
         },
+        "fan": fan_status,
         "uptime": uptime_str,
         "boot_time": boot_time.isoformat(),
         "throttle": get_throttle_status()
     }
 
+
+def get_system_stats(force_refresh=False):
+    return get_cached_value(
+        'system_stats',
+        LIVE_SYSTEM_CACHE_TTL,
+        collect_system_stats,
+        force_refresh=force_refresh,
+    )
+
 # =============================================================================
 # PM2 / BOTS APIs
 # =============================================================================
 
-def get_pm2_list():
+def collect_pm2_list():
     """Liste tous les processus PM2"""
     try:
         result = subprocess.run([PM2_PATH, 'jlist'], capture_output=True, text=True)
@@ -616,6 +877,15 @@ def get_pm2_list():
     except Exception as e:
         return {"error": str(e)}
     return []
+
+
+def get_pm2_list(force_refresh=False):
+    return get_cached_value(
+        'pm2_list',
+        LIVE_PM2_CACHE_TTL,
+        collect_pm2_list,
+        force_refresh=force_refresh,
+    )
 
 def pm2_action(name, action):
     """Exécute une action PM2 (start, stop, restart)"""
@@ -677,6 +947,347 @@ def get_pm2_logs(name, lines=50):
         pass
     
     return logs
+
+
+def sanitize_command_line(cmdline):
+    if not cmdline:
+        return ""
+
+    parts = []
+    for part in cmdline:
+        lowered = part.lower()
+        if any(token in lowered for token in ['password', 'token', 'secret', 'apikey', 'api_key']):
+            if '=' in part:
+                key = part.split('=', 1)[0]
+                parts.append(f"{key}=***")
+            else:
+                parts.append('***')
+        else:
+            parts.append(part)
+
+    return ' '.join(parts)[:200]
+
+
+def collect_top_processes(limit=6):
+    current_pid = os.getpid()
+    prime = []
+
+    for proc in psutil.process_iter(['pid']):
+        try:
+            proc.cpu_percent(interval=None)
+            prime.append(proc)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    time.sleep(0.15)
+
+    processes = []
+    for proc in prime:
+        try:
+            info = proc.as_dict(attrs=['pid', 'name', 'memory_percent', 'memory_info', 'cmdline'])
+            if info['pid'] == current_pid:
+                continue
+
+            cpu_percent = proc.cpu_percent(interval=None)
+            memory_info = info.get('memory_info')
+            memory_mb = round(memory_info.rss / (1024 ** 2), 1) if memory_info else 0
+
+            processes.append({
+                'pid': info['pid'],
+                'name': info.get('name') or 'unknown',
+                'cpu_percent': round(cpu_percent, 1),
+                'memory_percent': round(info.get('memory_percent') or 0, 1),
+                'memory_mb': memory_mb,
+                'command': sanitize_command_line(info.get('cmdline') or []),
+            })
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    by_cpu = sorted(processes, key=lambda item: (item['cpu_percent'], item['memory_percent']), reverse=True)[:limit]
+    by_memory = sorted(processes, key=lambda item: (item['memory_percent'], item['memory_mb']), reverse=True)[:limit]
+
+    return {
+        'top_cpu': by_cpu,
+        'top_memory': by_memory,
+        'process_count': len(processes),
+    }
+
+
+def collect_docker_snapshot(limit=5):
+    try:
+        result = subprocess.run(
+            [
+                'docker', 'stats', '--no-stream',
+                '--format', '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if result.returncode != 0:
+            return []
+
+        containers = []
+        for line in result.stdout.strip().splitlines():
+            parts = line.split('\t')
+            if len(parts) != 3:
+                continue
+            cpu_raw = parts[1].replace('%', '').replace(',', '.').strip()
+            containers.append({
+                'name': parts[0],
+                'cpu_percent': round(float(cpu_raw), 2) if cpu_raw else 0,
+                'memory': parts[2],
+            })
+
+        containers.sort(key=lambda item: item['cpu_percent'], reverse=True)
+        return containers[:limit]
+    except Exception:
+        return []
+
+
+def build_bot_summary(bots):
+    if not isinstance(bots, list):
+        return {
+            'total': 0,
+            'online': 0,
+            'top_cpu': [],
+        }
+
+    sorted_bots = sorted(bots, key=lambda bot: (bot.get('cpu', 0), bot.get('memory_mb', 0)), reverse=True)
+    return {
+        'total': len(bots),
+        'online': sum(1 for bot in bots if bot.get('status') == 'online'),
+        'top_cpu': [
+            {
+                'name': bot.get('name'),
+                'cpu': bot.get('cpu', 0),
+                'memory_mb': bot.get('memory_mb', 0),
+                'status': bot.get('status'),
+            }
+            for bot in sorted_bots[:5]
+        ],
+    }
+
+
+def get_snapshot_summary(stats, process_data, containers, services):
+    issues = []
+    severity = 'ok'
+
+    def promote(level):
+        nonlocal severity
+        order = {'ok': 0, 'warning': 1, 'critical': 2}
+        if order[level] > order[severity]:
+            severity = level
+
+    if stats['cpu']['temperature'] and stats['cpu']['temperature'] >= 75:
+        issues.append(f"Temperature CPU elevee ({stats['cpu']['temperature']:.1f} C)")
+        promote('critical' if stats['cpu']['temperature'] >= 82 else 'warning')
+
+    if stats['cpu']['percent'] >= 85:
+        issues.append(f"CPU eleve ({stats['cpu']['percent']:.0f}%)")
+        promote('critical')
+    elif stats['cpu']['load_avg']['1min'] >= max(4, stats['cpu']['cores'] * 0.9):
+        issues.append(f"Load 1m eleve ({stats['cpu']['load_avg']['1min']})")
+        promote('warning')
+
+    if stats['memory']['percent'] >= 85:
+        issues.append(f"RAM elevee ({stats['memory']['percent']:.0f}%)")
+        promote('critical' if stats['memory']['percent'] >= 92 else 'warning')
+
+    if stats['swap']['percent'] >= 40:
+        issues.append(f"Swap sollicite ({stats['swap']['percent']:.0f}%)")
+        promote('warning')
+
+    inactive = [service['name'] for service in services if not service.get('active')]
+    if inactive:
+        issues.append(f"Services a verifier: {', '.join(inactive[:3])}")
+        promote('warning')
+
+    top_cpu = process_data['top_cpu'][0] if process_data['top_cpu'] else None
+    if top_cpu and top_cpu['cpu_percent'] >= 15:
+        issues.append(f"Pic CPU vu sur {top_cpu['name']} ({top_cpu['cpu_percent']:.1f}%)")
+
+    top_container = containers[0] if containers else None
+    if top_container and top_container['cpu_percent'] >= 10:
+        issues.append(f"Conteneur actif: {top_container['name']} ({top_container['cpu_percent']:.1f}%)")
+
+    if not issues:
+        issues.append('Systeme stable, pas de consommation anormale au moment du snapshot')
+
+    return {
+        'severity': severity,
+        'highlights': issues[:4],
+        'text': ' | '.join(issues[:3]),
+    }
+
+
+def build_system_snapshot(source='manual'):
+    stats = get_system_stats(force_refresh=True)
+    bots = get_pm2_list(force_refresh=True)
+    services = get_services_status()
+    process_data = collect_top_processes()
+    containers = collect_docker_snapshot()
+    bot_summary = build_bot_summary(bots)
+    summary = get_snapshot_summary(stats, process_data, containers, services)
+    stats['process_count'] = process_data['process_count']
+
+    return {
+        'timestamp': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
+        'source': source,
+        'severity': summary['severity'],
+        'summary': summary,
+        'stats': stats,
+        'processes': process_data,
+        'containers': containers,
+        'services': services,
+        'bots': bot_summary,
+    }
+
+
+@serialized_db_write
+def save_system_snapshot(snapshot):
+    try:
+        conn = db_connect()
+        c = conn.cursor()
+        c.execute('''
+            INSERT INTO system_snapshots (
+                source, cpu_percent, memory_percent, swap_percent, temperature,
+                disk_percent, load_1min, severity, summary, stats_json,
+                top_cpu_json, top_memory_json, containers_json, services_json, bots_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (
+            snapshot['source'],
+            snapshot['stats']['cpu']['percent'],
+            snapshot['stats']['memory']['percent'],
+            snapshot['stats']['swap']['percent'],
+            snapshot['stats']['cpu']['temperature'],
+            snapshot['stats']['disk']['root']['percent'],
+            snapshot['stats']['cpu']['load_avg']['1min'],
+            snapshot['severity'],
+            snapshot['summary']['text'],
+            json.dumps(snapshot['stats']),
+            json.dumps(snapshot['processes']['top_cpu']),
+            json.dumps(snapshot['processes']['top_memory']),
+            json.dumps(snapshot['containers']),
+            json.dumps(snapshot['services']),
+            json.dumps(snapshot['bots']),
+        ))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"Error saving system snapshot: {e}")
+
+
+def get_latest_snapshot_timestamp():
+    try:
+        conn = db_connect()
+        c = conn.cursor()
+        c.execute('SELECT timestamp FROM system_snapshots ORDER BY timestamp DESC LIMIT 1')
+        row = c.fetchone()
+        conn.close()
+        if not row:
+            return None
+        return datetime.fromisoformat(row[0])
+    except Exception:
+        return None
+
+
+def should_collect_snapshot(interval_seconds=SNAPSHOT_INTERVAL_SECONDS):
+    last_snapshot = get_latest_snapshot_timestamp()
+    if not last_snapshot:
+        return True
+    # SQLite CURRENT_TIMESTAMP is UTC. Comparing it with local wall time made
+    # every snapshot look two hours old in summer and triggered one per minute.
+    age = datetime.utcnow() - last_snapshot
+    return age.total_seconds() >= max(60, interval_seconds - SNAPSHOT_GRACE_SECONDS)
+
+
+def parse_snapshot_row(row):
+    return {
+        'timestamp': utc_iso(row[0]),
+        'source': row[1],
+        'cpu_percent': row[2],
+        'memory_percent': row[3],
+        'swap_percent': row[4],
+        'temperature': row[5],
+        'disk_percent': row[6],
+        'load_1min': row[7],
+        'severity': row[8],
+        'summary': row[9],
+        'stats': json.loads(row[10]) if row[10] else {},
+        'top_cpu': json.loads(row[11]) if row[11] else [],
+        'top_memory': json.loads(row[12]) if row[12] else [],
+        'containers': json.loads(row[13]) if row[13] else [],
+        'services': json.loads(row[14]) if row[14] else [],
+        'bots': json.loads(row[15]) if row[15] else {},
+    }
+
+
+def collect_and_store_snapshot(source='manual', force=False):
+    if not force and not should_collect_snapshot():
+        latest = get_latest_snapshot()
+        return {
+            'success': True,
+            'skipped': True,
+            'message': 'Snapshot recent deja disponible',
+            'snapshot': latest,
+        }
+
+    snapshot = build_system_snapshot(source=source)
+    bots = get_pm2_list(force_refresh=True)
+    save_metrics(snapshot['stats'])
+    save_bot_history(bots)
+    save_system_snapshot(snapshot)
+
+    return {
+        'success': True,
+        'skipped': False,
+        'snapshot': snapshot,
+    }
+
+
+def get_latest_snapshot():
+    try:
+        conn = db_connect()
+        c = conn.cursor()
+        c.execute('''
+            SELECT timestamp, source, cpu_percent, memory_percent, swap_percent,
+                   temperature, disk_percent, load_1min, severity, summary,
+                   stats_json, top_cpu_json, top_memory_json, containers_json,
+                   services_json, bots_json
+            FROM system_snapshots
+            ORDER BY timestamp DESC
+            LIMIT 1
+        ''')
+        row = c.fetchone()
+        conn.close()
+        return parse_snapshot_row(row) if row else None
+    except Exception as e:
+        print(f"Error getting latest snapshot: {e}")
+        return None
+
+
+def get_snapshot_history(hours=168, limit=200):
+    try:
+        since = datetime.utcnow() - timedelta(hours=hours)
+        conn = db_connect()
+        c = conn.cursor()
+        c.execute('''
+            SELECT timestamp, source, cpu_percent, memory_percent, swap_percent,
+                   temperature, disk_percent, load_1min, severity, summary,
+                   stats_json, top_cpu_json, top_memory_json, containers_json,
+                   services_json, bots_json
+            FROM system_snapshots
+            WHERE timestamp > ?
+            ORDER BY timestamp DESC
+            LIMIT ?
+        ''', (since.strftime('%Y-%m-%d %H:%M:%S'), limit))
+        rows = c.fetchall()
+        conn.close()
+        return [parse_snapshot_row(row) for row in rows]
+    except Exception as e:
+        print(f"Error getting snapshot history: {e}")
+        return []
 
 # =============================================================================
 # ROUTES - Pages
@@ -752,28 +1363,43 @@ def api_bots():
 
 @app.route('/api/bots/<name>/action', methods=['POST'])
 def api_bot_action(name):
-    action = request.json.get('action')
+    action = (request.get_json(silent=True) or {}).get('action')
     return jsonify(pm2_action(name, action))
 
 @app.route('/api/bots/<name>/logs')
 def api_bot_logs(name):
-    lines = request.args.get('lines', 50, type=int)
+    lines = max(10, min(request.args.get('lines', 50, type=int), 500))
     return jsonify(get_pm2_logs(name, lines))
 
 # Nouvelles routes pour l'historique
 @app.route('/api/history')
 def api_history():
-    hours = request.args.get('hours', 24, type=int)
+    hours = max(1, min(request.args.get('hours', 24, type=int), 24 * 30))
     return jsonify(get_metrics_history(hours))
+
+
+@app.route('/api/snapshots/latest')
+def api_snapshot_latest():
+    snapshot = get_latest_snapshot()
+    if snapshot is None:
+        return jsonify({"available": False, "snapshot": None})
+    return jsonify({"available": True, "snapshot": snapshot})
+
+
+@app.route('/api/snapshots')
+def api_snapshots():
+    hours = max(1, min(request.args.get('hours', 168, type=int), 24 * 30))
+    limit = max(1, min(request.args.get('limit', 200, type=int), 500))
+    return jsonify(get_snapshot_history(hours=hours, limit=limit))
 
 @app.route('/api/bots/history')
 def api_bots_history():
-    hours = request.args.get('hours', 24, type=int)
+    hours = max(1, min(request.args.get('hours', 24, type=int), 24 * 30))
     return jsonify(get_bot_history(hours))
 
 @app.route('/api/alerts')
 def api_alerts():
-    limit = request.args.get('limit', 50, type=int)
+    limit = max(1, min(request.args.get('limit', 50, type=int), 500))
     return jsonify(get_alerts(limit))
 
 # Routes pour les notifications
@@ -783,7 +1409,7 @@ def api_webhook():
         webhook = get_discord_webhook()
         return jsonify({"webhook": webhook[:20] + "..." if webhook else None, "configured": webhook is not None})
     else:
-        webhook_url = request.json.get('webhook')
+        webhook_url = (request.get_json(silent=True) or {}).get('webhook')
         if set_discord_webhook(webhook_url):
             return jsonify({"success": True})
         return jsonify({"success": False, "error": "Failed to save webhook"})
@@ -848,6 +1474,12 @@ def api_speedtest():
     except Exception as e:
         return jsonify({"success": False, "error": str(e)})
 
+
+@app.route('/api/actions/collect-snapshot', methods=['POST'])
+def api_collect_snapshot():
+    force = (request.get_json(silent=True) or {}).get('force', False)
+    return jsonify(collect_and_store_snapshot(source='manual', force=force))
+
 # Ping Monitor
 @app.route('/api/ping')
 def api_ping():
@@ -858,8 +1490,8 @@ def api_ping():
         ("Routeur", "192.168.129.1"),
     ]
     
-    results = []
-    for name, ip in hosts:
+    def ping_host(host):
+        name, ip = host
         try:
             result = subprocess.run(
                 ['ping', '-c', '1', '-W', '2', ip],
@@ -870,11 +1502,16 @@ def api_ping():
                 import re
                 match = re.search(r'time[=<](\d+\.?\d*)', result.stdout)
                 latency = float(match.group(1)) if match else None
-                results.append({"name": name, "ip": ip, "latency": latency, "online": True})
-            else:
-                results.append({"name": name, "ip": ip, "latency": None, "online": False})
-        except:
-            results.append({"name": name, "ip": ip, "latency": None, "online": False})
+                return {"name": name, "ip": ip, "latency": latency, "online": True}
+        except (subprocess.SubprocessError, OSError):
+            pass
+
+        return {"name": name, "ip": ip, "latency": None, "online": False}
+
+    # Hosts are independent; parallel execution avoids a worst-case 6 second
+    # wait when the internet and router are unavailable.
+    with ThreadPoolExecutor(max_workers=len(hosts)) as executor:
+        results = list(executor.map(ping_host, hosts))
     
     return jsonify(results)
 
@@ -912,7 +1549,7 @@ def api_stats_global():
 # qBittorrent API
 # =============================================================================
 
-QBITTORRENT_URL = "http://localhost:8080"
+QBITTORRENT_URL = os.getenv("QBITTORRENT_URL", "http://localhost:8080")
 qbit_session = None
 
 def get_qbit_session():
@@ -1000,8 +1637,9 @@ def api_qbit_torrents():
 def api_qbit_action():
     """Actions sur les torrents (pause, resume, delete)"""
     try:
-        action = request.json.get('action')
-        torrent_hash = request.json.get('hash', 'all')
+        payload = request.get_json(silent=True) or {}
+        action = payload.get('action')
+        torrent_hash = payload.get('hash', 'all')
         
         opener = get_qbit_session()
         
@@ -1091,10 +1729,14 @@ ALLOWED_PATHS = [
 
 def is_path_allowed(path):
     """Vérifie si le chemin est dans les répertoires autorisés"""
-    abs_path = os.path.abspath(path)
+    abs_path = os.path.realpath(path)
     for allowed in ALLOWED_PATHS:
-        if abs_path.startswith(allowed):
-            return True
+        allowed_path = os.path.realpath(allowed)
+        try:
+            if os.path.commonpath([abs_path, allowed_path]) == allowed_path:
+                return True
+        except ValueError:
+            continue
     return False
 
 @app.route('/api/files')
@@ -1103,7 +1745,7 @@ def api_files():
     path = request.args.get('path', '/home/Jaafar')
     
     # Sécurité: vérifier le chemin
-    abs_path = os.path.abspath(path)
+    abs_path = os.path.realpath(path)
     if not is_path_allowed(abs_path):
         return jsonify({"error": "Accès non autorisé", "files": []})
     
@@ -1159,7 +1801,7 @@ def api_files_download():
     if not path:
         return jsonify({"error": "Chemin requis"}), 400
     
-    abs_path = os.path.abspath(path)
+    abs_path = os.path.realpath(path)
     if not is_path_allowed(abs_path):
         return jsonify({"error": "Accès non autorisé"}), 403
     
@@ -1179,13 +1821,16 @@ def api_files_delete():
     """Supprime un fichier ou dossier"""
     import shutil
     
-    path = request.json.get('path')
+    path = (request.get_json(silent=True) or {}).get('path')
     if not path:
         return jsonify({"success": False, "error": "Chemin requis"})
     
-    abs_path = os.path.abspath(path)
+    abs_path = os.path.realpath(path)
     if not is_path_allowed(abs_path):
         return jsonify({"success": False, "error": "Accès non autorisé"})
+
+    if abs_path in {os.path.realpath(root) for root in ALLOWED_PATHS}:
+        return jsonify({"success": False, "error": "Suppression de la racine interdite"}), 403
     
     if not os.path.exists(abs_path):
         return jsonify({"success": False, "error": "Fichier introuvable"})
@@ -1208,7 +1853,7 @@ def api_files_preview():
     if not path:
         return jsonify({"error": "Chemin requis"})
     
-    abs_path = os.path.abspath(path)
+    abs_path = os.path.realpath(path)
     if not is_path_allowed(abs_path):
         return jsonify({"error": "Accès non autorisé"})
     
@@ -1522,7 +2167,7 @@ def get_boot_history():
 
 def get_services_status():
     """Récupère le status des services critiques"""
-    services = ['watchdog', 'zramswap', 'pm2-Jaafar', 'jellyfin', 'qbittorrent-nox@Jaafar']
+    services = ['watchdog', 'zramswap', 'pm2-Jaafar', 'emby-server', 'bittorrent-nox']
     result = []
     
     for service in services:
@@ -1549,6 +2194,7 @@ def get_health_summary():
     """Récupère un résumé complet de la santé du système"""
     return {
         "timestamp": datetime.now().isoformat(),
+        "fan": get_fan_status(),
         "watchdog": get_watchdog_status(),
         "zram": get_zram_status(),
         "swap": get_swap_details(),
@@ -1566,6 +2212,11 @@ def api_health():
 def api_health_watchdog():
     """Status du watchdog"""
     return jsonify(get_watchdog_status())
+
+
+@app.route('/api/health/fan')
+def api_health_fan():
+    return jsonify(get_fan_status())
 
 @app.route('/api/health/zram')
 def api_health_zram():
@@ -1600,66 +2251,88 @@ def api_health_services():
 def stream():
     """Stream SSE pour les mises à jour en temps réel"""
     def generate():
-        while True:
-            stats = get_system_stats()
-            bots = get_pm2_list()
-            
-            # Sauvegarder les métriques toutes les 30 secondes
-            if int(time.time()) % 30 == 0:
-                save_metrics(stats)
-            
-            # Vérifier les alertes
-            check_and_notify(stats, bots)
-            
-            data = {
-                "system": stats,
-                "bots": bots
-            }
-            yield f"data: {json.dumps(data)}\n\n"
-            time.sleep(2)
-    
-    return Response(generate(), mimetype='text/event-stream')
+        yield "retry: 5000\n\n"
+        try:
+            while True:
+                data = {
+                    "system": get_system_stats(),
+                    "bots": get_pm2_list()
+                }
+                yield f"data: {json.dumps(data)}\n\n"
+                time.sleep(2)
+        except GeneratorExit:
+            return
+
+    return Response(
+        generate(),
+        mimetype='text/event-stream',
+        headers={
+            'Cache-Control': 'no-cache, no-transform',
+            'X-Accel-Buffering': 'no',
+        },
+    )
 
 # =============================================================================
 # BACKGROUND TASKS
 # =============================================================================
 
-def background_metrics_collector():
-    """Collecte les métriques en arrière-plan"""
+def background_alert_monitor():
     while True:
         try:
-            stats = get_system_stats()
-            bots = get_pm2_list()
-            save_metrics(stats)
-            save_bot_history(bots)
+            stats = get_system_stats(force_refresh=True)
+            bots = get_pm2_list(force_refresh=True)
             check_and_notify(stats, bots)
         except Exception as e:
-            print(f"Background collector error: {e}")
-        time.sleep(30)  # Toutes les 30 secondes
+            print(f"Background alert monitor error: {e}")
+        time.sleep(ALERT_CHECK_INTERVAL_SECONDS)
+
+
+def background_snapshot_scheduler():
+    while True:
+        try:
+            collect_and_store_snapshot(source='scheduler', force=False)
+        except Exception as e:
+            print(f"Background snapshot scheduler error: {e}")
+        time.sleep(60)
 
 def background_cleanup():
     """Nettoie les vieilles données"""
     while True:
+        # Do not make startup contend with normal monitoring writes. Retention
+        # maintenance begins after the service has been stable for one day.
+        time.sleep(86400)
         try:
             cleanup_old_metrics()
         except Exception as e:
             print(f"Cleanup error: {e}")
-        time.sleep(86400)  # Une fois par jour
 
 # =============================================================================
 # MAIN
 # =============================================================================
 
-if __name__ == '__main__':
-    # Initialiser la DB
-    init_db()
-    
-    # Démarrer les tâches de fond
-    collector_thread = threading.Thread(target=background_metrics_collector, daemon=True)
+def start_background_workers():
+    collector_thread = threading.Thread(target=background_alert_monitor, daemon=True)
     collector_thread.start()
-    
+
+    snapshot_thread = threading.Thread(target=background_snapshot_scheduler, daemon=True)
+    snapshot_thread.start()
+
     cleanup_thread = threading.Thread(target=background_cleanup, daemon=True)
     cleanup_thread.start()
-    
-    # Démarrer le serveur
-    app.run(host='0.0.0.0', port=5050, debug=False, threaded=True)
+
+
+if __name__ == '__main__':
+    init_db()
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument('command', nargs='?', default='serve', choices=['serve', 'collect-snapshot'])
+    parser.add_argument('--force', action='store_true')
+    args = parser.parse_args()
+
+    if args.command == 'collect-snapshot':
+        result = collect_and_store_snapshot(source='cron', force=args.force)
+        print(json.dumps(result, ensure_ascii=True))
+    else:
+        start_background_workers()
+        port = int(os.getenv('COMMAND_CENTER_PORT', '5050'))
+        app.run(host='0.0.0.0', port=port, debug=False, threaded=True)

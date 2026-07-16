@@ -1,6 +1,6 @@
 /**
- * Command Center - Frontend Application v2.0
- * Real-time dashboard with history, notifications & quick actions
+ * Command Center - Frontend Application v3.0
+ * Operations cockpit with live health scoring and resilient real-time updates
  */
 
 // =============================================================================
@@ -15,7 +15,13 @@ const state = {
     eventSource: null,
     connected: false,
     charts: {},
-    confirmCallback: null
+    confirmCallback: null,
+    latestSnapshot: null,
+    lastSystem: null,
+    botsFingerprint: '',
+    commandIndex: 0,
+    filteredCommands: [],
+    booted: false
 };
 
 // =============================================================================
@@ -36,9 +42,15 @@ function initNavigation() {
             switchSection(section);
         });
     });
+
+    $$('[data-jump]').forEach(button => {
+        button.addEventListener('click', () => switchSection(button.dataset.jump));
+    });
 }
 
 function switchSection(section) {
+    if (!document.getElementById(`section-${section}`)) return;
+
     $$('.nav-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.section === section);
     });
@@ -48,9 +60,14 @@ function switchSection(section) {
     });
     
     state.currentSection = section;
+    if (window.location.hash !== `#${section}`) {
+        history.replaceState(null, '', `#${section}`);
+    }
     
     if (section === 'history') {
         loadHistory();
+    } else if (section === 'system') {
+        loadLatestSnapshot();
     } else if (section === 'actions') {
         loadWebhookStatus();
     } else if (section === 'network') {
@@ -70,6 +87,7 @@ function switchSection(section) {
 
 function updateSystemStats(data) {
     if (!data) return;
+    state.lastSystem = data;
     
     // CPU
     $('#cpu-percent').textContent = `${Math.round(data.cpu.percent)}%`;
@@ -105,8 +123,77 @@ function updateSystemStats(data) {
     
     updateAlerts(data);
     updateThrottleStatus(data.throttle);
+    updateMissionControl();
     
     $('#last-update').textContent = new Date().toLocaleTimeString('fr-FR');
+}
+
+function updateMissionControl() {
+    const data = state.lastSystem;
+    if (!data) return;
+
+    const issues = [];
+    const addIssue = (severity, title, detail, section = 'health') => {
+        issues.push({ severity, title, detail, section });
+    };
+
+    const temperature = Number(data.cpu?.temperature || 0);
+    const cpu = Number(data.cpu?.percent || 0);
+    const memory = Number(data.memory?.percent || 0);
+    const swap = Number(data.swap?.percent || 0);
+    const disk = Number(data.disk?.root?.percent || 0);
+    const throttle = data.throttle || {};
+
+    if (throttle.under_voltage_now || throttle.throttled_now) {
+        addIssue('critical', 'Alimentation à sécuriser', 'Sous-tension ou throttling détecté maintenant.');
+    }
+    if (temperature >= 80) addIssue('critical', 'Refroidissement prioritaire', `CPU à ${temperature.toFixed(1)}°C.`);
+    else if (temperature >= 70) addIssue('warning', 'Température à surveiller', `CPU à ${temperature.toFixed(1)}°C.`);
+    if (cpu >= 90) addIssue('critical', 'Charge CPU critique', `${Math.round(cpu)}% d’utilisation CPU.`);
+    else if (cpu >= 75) addIssue('warning', 'Charge CPU soutenue', `${Math.round(cpu)}% d’utilisation CPU.`);
+    if (memory >= 92) addIssue('critical', 'Mémoire presque saturée', `${Math.round(memory)}% de RAM utilisée.`);
+    else if (memory >= 82) addIssue('warning', 'Pression mémoire', `${Math.round(memory)}% de RAM utilisée.`);
+    if (swap >= 90) addIssue('critical', 'Swap saturé', `${Math.round(swap)}% du swap utilisé.`);
+    else if (swap >= 70) addIssue('warning', 'Swap très sollicité', `${Math.round(swap)}% du swap utilisé.`);
+    if (disk >= 92) addIssue('critical', 'Espace disque critique', `${Math.round(disk)}% de la carte SD utilisé.`);
+    else if (disk >= 82) addIssue('warning', 'Espace disque à prévoir', `${Math.round(disk)}% de la carte SD utilisé.`);
+
+    const offlineBots = state.bots.filter(bot => bot.status !== 'online');
+    const unstableBots = state.bots.filter(bot => Number(bot.restarts || 0) >= 25);
+    if (offlineBots.length) {
+        addIssue('warning', `${offlineBots.length} processus hors ligne`, offlineBots.map(bot => formatBotName(bot.name)).join(', '), 'bots');
+    }
+    if (unstableBots.length) {
+        addIssue('warning', 'Redémarrages récurrents', unstableBots.map(bot => `${formatBotName(bot.name)} (${bot.restarts})`).join(', '), 'bots');
+    }
+
+    const penalties = issues.reduce((total, issue) => total + (issue.severity === 'critical' ? 18 : 8), 0);
+    const score = Math.max(0, 100 - penalties);
+    const criticalCount = issues.filter(issue => issue.severity === 'critical').length;
+    const level = criticalCount ? 'critical' : (issues.length ? 'warning' : 'nominal');
+    const priority = issues.find(issue => issue.severity === 'critical') || issues[0];
+    const onlineBots = state.bots.filter(bot => bot.status === 'online').length;
+
+    const control = $('#mission-control');
+    control.className = `mission-control ${level}`;
+    $('#mission-score').style.setProperty('--score', score);
+    $('#mission-score-value').textContent = score;
+    $('#mission-title').textContent = level === 'critical'
+        ? 'Intervention recommandée'
+        : level === 'warning' ? 'Stable, avec points de vigilance' : 'Tous les systèmes sont nominaux';
+    $('#mission-summary').textContent = criticalCount
+        ? (criticalCount > 1
+            ? `${criticalCount} signaux critiques détectés. Le cockpit priorise l’action la plus urgente.`
+            : '1 signal critique détecté. Le cockpit priorise l’action la plus urgente.')
+        : issues.length ? `${issues.length} signal${issues.length > 1 ? 'aux' : ''} à surveiller, aucun incident critique.`
+            : 'Ressources, stockage et processus fonctionnent dans leurs seuils habituels.';
+    $('#mission-issues').textContent = issues.length;
+    $('#mission-bots').textContent = `${onlineBots}/${state.bots.length || '--'}`;
+    $('#mission-uptime').textContent = data.uptime || '--';
+    $('#mission-focus-title').textContent = priority?.title || 'Maintenir la surveillance';
+    $('#mission-focus-detail').textContent = priority?.detail || 'Aucune action requise pour le moment.';
+    $('#mission-focus-action').dataset.jump = priority?.section || 'health';
+    $('#mission-focus-action').textContent = priority?.section === 'bots' ? 'Inspecter les processus' : 'Ouvrir le diagnostic';
 }
 
 function updateProgressColor(selector, value, warnThreshold = 70, critThreshold = 90) {
@@ -188,23 +275,120 @@ async function loadHistory() {
     const hours = parseInt($('#history-range').value) || 24;
     
     try {
-        const [historyRes, alertsRes] = await Promise.all([
+        const [historyRes, alertsRes, snapshotsRes] = await Promise.all([
             fetch(`/api/history?hours=${hours}`),
-            fetch('/api/alerts?limit=20')
+            fetch('/api/alerts?limit=20'),
+            fetch(`/api/snapshots?hours=${hours}&limit=48`)
         ]);
         
         const history = await historyRes.json();
         const alerts = await alertsRes.json();
+        const snapshots = await snapshotsRes.json();
         
         updateCharts(history);
         updateAlertsHistory(alerts);
+        updateSnapshotHistory(snapshots);
     } catch (err) {
         console.error('Error loading history:', err);
     }
 }
 
+async function loadLatestSnapshot() {
+    try {
+        const response = await fetch('/api/snapshots/latest');
+        const data = await response.json();
+        state.latestSnapshot = data.snapshot || null;
+        updateSnapshotPanel(state.latestSnapshot);
+    } catch (err) {
+        console.error('Error loading latest snapshot:', err);
+    }
+}
+
+function updateSnapshotPanel(snapshot) {
+    const meta = $('#snapshot-meta');
+    const severity = $('#snapshot-severity');
+    const summary = $('#snapshot-summary');
+    const loadValue = $('#snapshot-load');
+    const tempValue = $('#snapshot-temp');
+    const processCount = $('#snapshot-process-count');
+    const containerCount = $('#snapshot-container-count');
+    const topCpu = $('#snapshot-top-cpu');
+    const topMemory = $('#snapshot-top-memory');
+
+    if (!snapshot) {
+        meta.textContent = 'Aucun snapshot disponible';
+        severity.textContent = 'Inactif';
+        severity.className = 'snapshot-severity ok';
+        summary.textContent = 'Les snapshots apparaitront ici apres la premiere collecte.';
+        topCpu.innerHTML = '<div class="empty-state">Aucune donnee</div>';
+        topMemory.innerHTML = '<div class="empty-state">Aucune donnee</div>';
+        return;
+    }
+
+    const ts = new Date(snapshot.timestamp);
+    meta.textContent = `Dernier snapshot: ${ts.toLocaleString('fr-FR')} via ${snapshot.source}`;
+    severity.textContent = snapshot.severity || 'ok';
+    severity.className = `snapshot-severity ${(snapshot.severity || 'ok').toLowerCase()}`;
+    summary.textContent = snapshot.summary || 'Aucun probleme notable';
+
+    loadValue.textContent = snapshot.load_1min ?? snapshot.stats?.cpu?.load_avg?.['1min'] ?? '--';
+    tempValue.textContent = snapshot.temperature != null ? `${snapshot.temperature.toFixed(1)}°C` : '--';
+    processCount.textContent = snapshot.stats?.process_count || snapshot.stats?.processes?.process_count || snapshot.top_cpu?.length || '--';
+    containerCount.textContent = snapshot.containers?.length ?? 0;
+
+    topCpu.innerHTML = renderSnapshotProcesses(snapshot.top_cpu, 'cpu_percent', '%');
+    topMemory.innerHTML = renderSnapshotProcesses(snapshot.top_memory, 'memory_mb', 'MB');
+}
+
+function renderSnapshotProcesses(processes, key, suffix) {
+    if (!processes || processes.length === 0) {
+        return '<div class="empty-state">Aucune donnee</div>';
+    }
+
+    return processes.map(proc => `
+        <div class="snapshot-process-item">
+            <div>
+                <div class="snapshot-process-name">${escapeHtml(proc.name || 'unknown')}</div>
+                <div class="snapshot-process-cmd">${escapeHtml(proc.command || `PID ${proc.pid}`)}</div>
+            </div>
+            <span class="snapshot-process-value">${proc[key]}${suffix}</span>
+        </div>
+    `).join('');
+}
+
+function updateSnapshotHistory(snapshots) {
+    const container = $('#snapshot-history-list');
+    if (!container) return;
+
+    if (!snapshots || snapshots.length === 0) {
+        container.innerHTML = '<div class="empty-state">Aucun snapshot recent</div>';
+        return;
+    }
+
+    container.innerHTML = snapshots.slice(0, 24).map(snapshot => {
+        const top = snapshot.top_cpu?.[0];
+        return `
+            <div class="snapshot-history-item">
+                <div>
+                    <div class="snapshot-history-time">${new Date(snapshot.timestamp).toLocaleString('fr-FR')}</div>
+                    <div class="snapshot-history-summary">${escapeHtml(snapshot.summary || 'Snapshot systeme')}</div>
+                </div>
+                <div class="snapshot-history-side">
+                    <span class="snapshot-severity ${(snapshot.severity || 'ok').toLowerCase()}">${snapshot.severity || 'ok'}</span>
+                    <span class="snapshot-history-top">${top ? `${escapeHtml(top.name)} ${top.cpu_percent}%` : 'RAS'}</span>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
 function updateCharts(data) {
     if (!data || data.length === 0) {
+        return;
+    }
+
+    if (typeof Chart === 'undefined') {
+        console.warn('Chart.js unavailable; history data remains accessible without charts.');
         return;
     }
     
@@ -364,8 +548,17 @@ function updateAlertsHistory(alerts) {
 
 function updateBots(bots) {
     if (!Array.isArray(bots)) return;
-    
+
     state.bots = bots;
+    updateGlobalStatsFromBots(bots);
+    updateMissionControl();
+
+    const fingerprint = JSON.stringify(bots.map(bot => [
+        bot.id, bot.name, bot.status, bot.cpu, bot.memory_mb, bot.uptime, bot.restarts, bot.pid
+    ]));
+    if (fingerprint === state.botsFingerprint) return;
+    state.botsFingerprint = fingerprint;
+
     const grid = $('#bots-grid');
     const select = $('#log-select');
     
@@ -419,6 +612,18 @@ function updateBots(bots) {
     $$('.bot-card').forEach(card => {
         card.addEventListener('click', () => openBotModal(card.dataset.bot));
     });
+}
+
+function updateGlobalStatsFromBots(bots) {
+    const online = bots.filter(bot => bot.status === 'online').length;
+    const memory = bots.reduce((total, bot) => total + Number(bot.memory_mb || 0), 0);
+    const cpu = bots.reduce((total, bot) => total + Number(bot.cpu || 0), 0);
+    const restarts = bots.reduce((total, bot) => total + Number(bot.restarts || 0), 0);
+
+    $('#global-bots-online').textContent = `${online}/${bots.length}`;
+    $('#global-memory').textContent = `${memory.toFixed(1)} MB`;
+    $('#global-cpu').textContent = `${cpu.toFixed(1)}%`;
+    $('#global-restarts').textContent = restarts;
 }
 
 function formatBotName(name) {
@@ -475,6 +680,24 @@ async function botAction(action) {
 // =============================================================================
 
 function initActions() {
+    $('#action-collect-snapshot')?.addEventListener('click', async () => {
+        try {
+            const res = await fetch('/api/actions/collect-snapshot', { method: 'POST' });
+            const result = await res.json();
+            if (result.success) {
+                showToast(result.skipped ? 'Snapshot recent deja present' : 'Snapshot collecte avec succes', 'success');
+                await loadLatestSnapshot();
+                if (state.currentSection === 'history') {
+                    loadHistory();
+                }
+            } else {
+                showToast(result.error || 'Erreur de collecte', 'error');
+            }
+        } catch (err) {
+            showToast(`Erreur: ${err.message}`, 'error');
+        }
+    });
+
     // Restart all bots
     $('#action-restart-all').addEventListener('click', () => {
         showConfirm('Restart All Bots', 'Redémarrer tous les bots PM2 ?', async () => {
@@ -869,7 +1092,10 @@ function showToast(message, type = 'info') {
     const toast = document.createElement('div');
     toast.className = `toast toast-${type}`;
     toast.textContent = message;
+    toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
     document.body.appendChild(toast);
+    const liveRegion = $('#live-region');
+    if (liveRegion) liveRegion.textContent = message;
     
     setTimeout(() => toast.classList.add('show'), 10);
     setTimeout(() => {
@@ -882,15 +1108,32 @@ function showToast(message, type = 'info') {
 // Data Fetching
 // =============================================================================
 
+async function requestJSON(url, options = {}, timeoutMs = 10000) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+        const response = await fetch(url, {
+            ...options,
+            signal: controller.signal,
+            headers: {
+                Accept: 'application/json',
+                ...(options.headers || {})
+            }
+        });
+        if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+        return await response.json();
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
 async function fetchData() {
     try {
-        const [systemRes, botsRes] = await Promise.all([
-            fetch('/api/system'),
-            fetch('/api/bots')
+        const [systemData, botsData] = await Promise.all([
+            requestJSON('/api/system'),
+            requestJSON('/api/bots')
         ]);
-        
-        const systemData = await systemRes.json();
-        const botsData = await botsRes.json();
         
         updateSystemStats(systemData);
         updateBots(botsData);
@@ -903,11 +1146,12 @@ async function fetchData() {
 }
 
 function startSSE() {
-    if (state.eventSource) {
-        state.eventSource.close();
-    }
+    if (document.hidden || !window.EventSource) return;
+    if (state.eventSource && state.eventSource.readyState !== EventSource.CLOSED) return;
     
     state.eventSource = new EventSource('/api/stream');
+
+    state.eventSource.onopen = () => setConnected(true);
     
     state.eventSource.onmessage = (event) => {
         try {
@@ -922,19 +1166,40 @@ function startSSE() {
     
     state.eventSource.onerror = () => {
         setConnected(false);
-        setTimeout(() => {
-            if (!state.connected) {
-                startSSE();
-            }
-        }, 5000);
+        // EventSource reconnects automatically using the retry value sent by
+        // the server. Creating another connection here caused duplicate feeds.
     };
 }
 
-function setConnected(connected) {
+function stopSSE() {
+    if (state.eventSource) state.eventSource.close();
+    state.eventSource = null;
+}
+
+function initConnectionLifecycle() {
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            stopSSE();
+            setConnected(false, 'En pause');
+        } else {
+            fetchData();
+            startSSE();
+        }
+    });
+
+    window.addEventListener('online', () => {
+        fetchData();
+        startSSE();
+    });
+    window.addEventListener('offline', () => setConnected(false));
+    window.addEventListener('beforeunload', stopSSE);
+}
+
+function setConnected(connected, offlineLabel = 'Déconnecté') {
     state.connected = connected;
     const badge = $('#connection-status');
     badge.classList.toggle('offline', !connected);
-    badge.querySelector('span:last-child').textContent = connected ? 'Connecté' : 'Déconnecté';
+    badge.querySelector('span:last-child').textContent = connected ? 'Temps réel' : offlineLabel;
 }
 
 // =============================================================================
@@ -949,28 +1214,32 @@ function initPWA() {
     }
 }
 
-// =============================================================================
-// Init
-// =============================================================================
+function initHardRefresh() {
+    const refreshBtn = $('#hard-refresh-btn');
+    if (!refreshBtn) return;
 
-document.addEventListener('DOMContentLoaded', () => {
-    initNavigation();
-    initModal();
-    initLogs();
-    initActions();
-    initSettings();
-    initSpeedtest();
-    initPWA();
-    
-    fetchData();
-    startSSE();
-    
-    setInterval(() => {
-        if (!state.connected) {
-            fetchData();
+    refreshBtn.addEventListener('click', async () => {
+        refreshBtn.classList.add('spinning');
+        showToast('Rafraichissement de l\'interface...', 'info');
+
+        try {
+            if ('serviceWorker' in navigator) {
+                const registrations = await navigator.serviceWorker.getRegistrations();
+                await Promise.all(registrations.map(reg => reg.update()));
+
+                if (navigator.serviceWorker.controller) {
+                    navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' });
+                }
+            }
+        } catch (err) {
+            console.error('Service worker refresh failed:', err);
         }
-    }, 5000);
-});
+
+        const url = new URL(window.location.href);
+        url.searchParams.set('_r', Date.now().toString());
+        window.location.replace(url.toString());
+    });
+}
 
 // =============================================================================
 // Speedtest
@@ -981,6 +1250,10 @@ function initSpeedtest() {
     if (card) {
         card.addEventListener('click', runSpeedtest);
     }
+}
+
+function initSnapshots() {
+    $('#refresh-snapshot')?.addEventListener('click', loadLatestSnapshot);
 }
 
 async function runSpeedtest() {
@@ -1056,7 +1329,9 @@ function initPing() {
     // Load ping on page load
     loadPing();
     // Refresh every 30 seconds
-    setInterval(loadPing, 30000);
+    setInterval(() => {
+        if (!document.hidden) loadPing();
+    }, 30000);
 }
 
 // =============================================================================
@@ -1221,11 +1496,72 @@ function initQBittorrent() {
 async function loadHealthStatus() {
     await Promise.all([
         loadServicesStatus(),
+        loadFanStatus(),
         loadWatchdogStatus(),
         loadSwapStatus(),
         loadSmartStatus(),
         loadBootHistory()
     ]);
+}
+
+async function loadFanStatus() {
+    try {
+        const response = await fetch('/api/health/fan');
+        const data = await response.json();
+
+        const badge = $('#fan-status');
+        if (!data.available) {
+            badge.textContent = 'N/A';
+            badge.className = 'status-badge offline';
+            $('#fan-mode').textContent = 'Indisponible';
+            $('#fan-speed').textContent = '--';
+            $('#fan-level').textContent = '--';
+            $('#fan-temp').textContent = data.temperature != null ? `${data.temperature.toFixed(1)}°C` : '--';
+            $('#fan-profile').innerHTML = '<div class="no-data">Controle fan non detecte</div>';
+            return;
+        }
+
+        if ((data.speed_percent || 0) === 0) {
+            badge.textContent = 'Calme';
+            badge.className = 'status-badge';
+        } else if ((data.speed_percent || 0) < 60) {
+            badge.textContent = 'Modere';
+            badge.className = 'status-badge warning';
+        } else {
+            badge.textContent = 'Eleve';
+            badge.className = 'status-badge offline';
+        }
+
+        const modeLabel = data.control_mode === 'firmware-auto' ? 'Auto firmware' : (data.control_mode || '--');
+        $('#fan-mode').textContent = data.pending_reboot_profile ? `${modeLabel} (profil reboot)` : modeLabel;
+        $('#fan-speed').textContent = `${data.speed_percent}%${data.rpm ? ` / ${data.rpm} RPM` : ' estime'}`;
+        $('#fan-level').textContent = data.state_label || '--';
+        $('#fan-temp').textContent = data.temperature != null ? `${data.temperature.toFixed(1)}°C` : '--';
+
+        const profile = data.profile || [];
+        const configuredProfile = data.configured_profile || [];
+        const baseProfileHtml = profile.length > 0
+            ? profile.map(level => `
+                <div class="fan-profile-item ${data.current_state === level.level ? 'active' : ''}">
+                    <span class="fan-profile-level">L${level.level}</span>
+                    <span class="fan-profile-temp">${level.temp_c}°C</span>
+                    <span class="fan-profile-speed">${level.percent}%</span>
+                </div>
+            `).join('')
+            : '<div class="no-data">Profil fan inconnu</div>';
+
+        if (data.pending_reboot_profile && configuredProfile.length > 0) {
+            $('#fan-profile').innerHTML = `
+                <div class="fan-profile-note">Profil actif ci-dessous. Nouvelle courbe appliquee au prochain reboot.</div>
+                ${baseProfileHtml}
+                <div class="fan-profile-note secondary">Prochain profil: ${configuredProfile.map(level => `L${level.level} ${level.temp_c}°C/${level.percent}%`).join(' · ')}</div>
+            `;
+        } else {
+            $('#fan-profile').innerHTML = baseProfileHtml;
+        }
+    } catch (err) {
+        console.error('Error loading fan status:', err);
+    }
 }
 
 async function loadServicesStatus() {
@@ -1258,8 +1594,8 @@ function formatServiceName(name) {
         'watchdog': 'Watchdog',
         'zramswap': 'zram Swap',
         'pm2-Jaafar': 'PM2',
-        'jellyfin': 'Jellyfin',
-        'qbittorrent-nox@Jaafar': 'qBittorrent'
+        'emby-server': 'Emby',
+        'bittorrent-nox': 'qBittorrent'
     };
     return names[name] || name;
 }
@@ -1624,10 +1960,153 @@ function initFiles() {
 }
 
 // =============================================================================
+// Command palette
+// =============================================================================
+
+const COMMANDS = [
+    { id: 'system', group: 'VUE', label: 'Cockpit système', detail: 'Score de santé et ressources en direct', keywords: 'accueil cpu ram disque', run: () => switchSection('system') },
+    { id: 'health', group: 'VUE', label: 'Diagnostic santé', detail: 'Services, ventilation, stockage et boots', keywords: 'watchdog fan smart swap', run: () => switchSection('health') },
+    { id: 'bots', group: 'VUE', label: 'Processus PM2', detail: 'État, charge et redémarrages des bots', keywords: 'bots processus pm2', run: () => switchSection('bots') },
+    { id: 'history', group: 'VUE', label: 'Historique et snapshots', detail: 'Tendances, incidents et captures système', keywords: 'graphiques alertes', run: () => switchSection('history') },
+    { id: 'network', group: 'VUE', label: 'Réseau local', detail: 'Appareils et alertes Network Sentinel', keywords: 'sentinel appareils', run: () => switchSection('network') },
+    { id: 'qbit', group: 'VUE', label: 'Transferts torrent', detail: 'Débits, progression et file active', keywords: 'qbittorrent téléchargement', run: () => switchSection('qbit') },
+    { id: 'files', group: 'VUE', label: 'Explorateur de fichiers', detail: 'Parcourir et prévisualiser les fichiers', keywords: 'dossiers stockage', run: () => switchSection('files') },
+    { id: 'logs', group: 'VUE', label: 'Console de logs', detail: 'Sorties et erreurs des processus', keywords: 'stderr stdout journal', run: () => switchSection('logs') },
+    { id: 'refresh', group: 'ACTION', label: 'Rafraîchir les données', detail: 'Resynchroniser le flux et la vue active', keywords: 'reload sync actualiser', run: refreshActiveView },
+    { id: 'snapshot', group: 'ACTION', label: 'Collecter un snapshot', detail: 'Capturer l’état complet du système', keywords: 'capture diagnostic', run: () => $('#action-collect-snapshot')?.click() },
+    { id: 'theme', group: 'ACTION', label: 'Basculer le thème', detail: 'Alterner entre cockpit sombre et clair', keywords: 'apparence dark light', run: toggleTheme },
+    { id: 'settings', group: 'ACTION', label: 'Ouvrir les paramètres', detail: 'Notifications, apparence et informations', keywords: 'config discord webhook', run: openSettings }
+];
+
+function refreshActiveView() {
+    fetchData();
+    switchSection(state.currentSection);
+    showToast('Données resynchronisées', 'success');
+}
+
+function toggleTheme() {
+    const next = document.body.classList.contains('light-theme') ? 'dark' : 'light';
+    setTheme(next);
+    localStorage.setItem('theme', next);
+}
+
+function renderCommands(query = '') {
+    const normalized = query.trim().toLocaleLowerCase('fr');
+    state.filteredCommands = COMMANDS.filter(command => {
+        const haystack = `${command.label} ${command.detail} ${command.keywords}`.toLocaleLowerCase('fr');
+        return !normalized || normalized.split(/\s+/).every(term => haystack.includes(term));
+    });
+    state.commandIndex = Math.min(state.commandIndex, Math.max(0, state.filteredCommands.length - 1));
+
+    const results = $('#command-results');
+    if (!state.filteredCommands.length) {
+        results.innerHTML = '<div class="command-empty">Aucune commande trouvée</div>';
+        $('#command-context').textContent = 'Essayez “santé”, “bots” ou “snapshot”';
+        return;
+    }
+
+    $('#command-context').textContent = `${state.filteredCommands.length} commande${state.filteredCommands.length > 1 ? 's' : ''} disponible${state.filteredCommands.length > 1 ? 's' : ''}`;
+    results.innerHTML = state.filteredCommands.map((command, index) => `
+        <button class="command-item ${index === state.commandIndex ? 'active' : ''}" type="button"
+                data-command-id="${command.id}" role="option" aria-selected="${index === state.commandIndex}">
+            <span class="command-group">${command.group}</span>
+            <span class="command-copy">
+                <strong>${escapeHtml(command.label)}</strong>
+                <small>${escapeHtml(command.detail)}</small>
+            </span>
+            <span class="command-enter">↵</span>
+        </button>
+    `).join('');
+}
+
+function openCommandPalette() {
+    const palette = $('#command-palette');
+    palette.classList.add('active');
+    palette.setAttribute('aria-hidden', 'false');
+    state.commandIndex = 0;
+    $('#command-search-input').value = '';
+    renderCommands();
+    requestAnimationFrame(() => $('#command-search-input').focus());
+}
+
+function closeCommandPalette() {
+    const palette = $('#command-palette');
+    if (!palette.classList.contains('active')) return;
+    palette.classList.remove('active');
+    palette.setAttribute('aria-hidden', 'true');
+    $('#command-palette-btn').focus();
+}
+
+function executeCommand(id) {
+    const command = COMMANDS.find(item => item.id === id);
+    if (!command) return;
+    closeCommandPalette();
+    try {
+        command.run();
+    } catch (error) {
+        console.error('Command failed:', error);
+        showToast('Impossible d’exécuter cette commande', 'error');
+    }
+}
+
+function moveCommandSelection(offset) {
+    if (!state.filteredCommands.length) return;
+    state.commandIndex = (state.commandIndex + offset + state.filteredCommands.length) % state.filteredCommands.length;
+    renderCommands($('#command-search-input').value);
+    $('#command-results .command-item.active')?.scrollIntoView({ block: 'nearest' });
+}
+
+function initCommandPalette() {
+    const palette = $('#command-palette');
+    const input = $('#command-search-input');
+    $('#command-palette-btn')?.addEventListener('click', openCommandPalette);
+    palette.querySelector('[data-command-close]')?.addEventListener('click', closeCommandPalette);
+    input.addEventListener('input', () => {
+        state.commandIndex = 0;
+        renderCommands(input.value);
+    });
+    $('#command-results').addEventListener('click', event => {
+        const item = event.target.closest('[data-command-id]');
+        if (item) executeCommand(item.dataset.commandId);
+    });
+
+    document.addEventListener('keydown', event => {
+        const editable = event.target.matches('input, textarea, select, [contenteditable="true"]');
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+            event.preventDefault();
+            palette.classList.contains('active') ? closeCommandPalette() : openCommandPalette();
+            return;
+        }
+        if (event.key === '/' && !editable && !palette.classList.contains('active')) {
+            event.preventDefault();
+            openCommandPalette();
+            return;
+        }
+        if (!palette.classList.contains('active')) return;
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            closeCommandPalette();
+        } else if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            moveCommandSelection(1);
+        } else if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            moveCommandSelection(-1);
+        } else if (event.key === 'Enter' && state.filteredCommands.length) {
+            event.preventDefault();
+            executeCommand(state.filteredCommands[state.commandIndex].id);
+        }
+    });
+}
+
+// =============================================================================
 // Init
 // =============================================================================
 
 document.addEventListener('DOMContentLoaded', () => {
+    if (state.booted) return;
+    state.booted = true;
+
     initNavigation();
     initModal();
     initLogs();
@@ -1638,18 +2117,26 @@ document.addEventListener('DOMContentLoaded', () => {
     initQBittorrent();
     initFiles();
     initHealth();
+    initSnapshots();
     initPWA();
+    initHardRefresh();
+    initCommandPalette();
+    initConnectionLifecycle();
     
     fetchData();
     startSSE();
-    loadGlobalStats();
-    
-    // Refresh global stats periodically
-    setInterval(loadGlobalStats, 30000);
+    loadLatestSnapshot();
+
+    const initialSection = window.location.hash.slice(1);
+    if (initialSection) switchSection(initialSection);
     
     setInterval(() => {
-        if (!state.connected) {
+        if (!document.hidden) loadLatestSnapshot();
+    }, 300000);
+    
+    setInterval(() => {
+        if (!document.hidden && !state.connected) {
             fetchData();
         }
-    }, 5000);
+    }, 10000);
 });

@@ -1,12 +1,12 @@
 {
     "name": "Command Center",
     "short_name": "CmdCenter",
-    "description": "Dashboard centralisé pour Raspberry Pi",
+    "description": "Cockpit opérationnel centralisé pour Raspberry Pi",
     "start_url": "/",
     "display": "standalone",
-    "background_color": "#0f172a",
-    "theme_color": "#0f172a",
-    "orientation": "portrait-primary",
+    "background_color": "#07110f",
+    "theme_color": "#07110f",
+    "orientation": "any",
     "icons": [
         {
             "src": "/static/icons/icon-192.png",

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Command Center - Start Script
 
-cd /home/Jaafar/Desktop/command-center
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+cd "$SCRIPT_DIR"
 
 # Check if virtual environment exists
 if [ ! -d "venv" ]; then
@@ -14,5 +15,5 @@ else
 fi
 
 # Start the application
-echo "Starting Command Center on http://0.0.0.0:8080"
+echo "Starting Command Center on http://0.0.0.0:${COMMAND_CENTER_PORT:-5050}"
 python app.py
